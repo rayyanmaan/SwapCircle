@@ -1,0 +1,18 @@
+fastapi>=0.95.0
+uvicorn[standard]>=0.21.0
+# Allow pydantic v1 or v2 - FastAPI supports both, and config.py handles both
+pydantic>=1.7.4,<3.0.0
+pydantic-settings>=2.0.0  # For pydantic v2 BaseSettings support (only needed if using pydantic v2)
+python-dotenv>=1.0.0
+pytest>=7.0.0
+pytest-asyncio>=0.21.0
+httpx>=0.23.0
+motor>=3.1.1        # async MongoDB driver
+email-validator
+passlib[bcrypt]>=1.7.4
+argon2-cffi>=21.3.0
+PyJWT>=2.8.0
+firebase-admin>=6.0.0,<7.0.0
+google-api-core>=2.14.0,<2.20.0
+python-multipart
+rapidfuzz>=3.0.0

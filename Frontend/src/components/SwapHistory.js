@@ -1,0 +1,195 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+import { itemsAPI } from '@/services/api';
+import { getImageUrl } from '@/utils/itemParser';
+import { useAuth } from '@/contexts/AuthContext';
+import { ArrowUpRight, ArrowDownLeft } from '@/components/icons';
+
+export default function SwapHistory() {
+  const { user } = useAuth();
+  const [swapHistory, setSwapHistory] = useState([]);
+  const [activeTab, setActiveTab] = useState('all');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const fetchSwapHistory = async () => {
+      try {
+        setLoading(true);
+        setError(null);
+        const data = await itemsAPI.getSwapHistory();
+        setSwapHistory(Array.isArray(data) ? data : []);
+      } catch (err) {
+        console.error('Error fetching swap history:', err);
+        setError(err.message || 'Failed to load swap history');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    if (user) {
+      fetchSwapHistory();
+    }
+  }, [user]);
+
+  if (loading) {
+    return (
+      <div className="text-center py-12">
+        <p className="text-swapcircle-secondary">Loading swap history...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="mb-4 p-4 bg-err-wash border border-err/30 rounded-lg text-err">
+        {error}
+      </div>
+    );
+  }
+
+  if (swapHistory.length === 0) {
+    return (
+      <div className="text-center py-16">
+        <p className="text-swapcircle-secondary text-lg">No swap history yet.</p>
+        <p className="text-swapcircle-secondary text-sm mt-2">
+          Your completed swaps will appear here.
+        </p>
+      </div>
+    );
+  }
+
+  // Classify swaps based on user's role
+  // "Given Away" = user is the item owner (they posted the item that was swapped)
+  // "Received" = user is the requester (they requested the item and it was approved)
+  const givenSwaps = swapHistory.filter(s => s.item?.owner_id === user?.id);
+  const receivedSwaps = swapHistory.filter(s => s.requester_id === user?.id);
+
+  const filteredSwaps = swapHistory.filter((s) => {
+    if (activeTab === 'received') return s.requester_id === user?.id;
+    if (activeTab === 'given') return s.item?.owner_id === user?.id;
+    return true;
+  });
+
+  return (
+    <div className="space-y-4">
+      {/* Tabs */}
+      <div className="swap-history-tabs inline-flex rounded-md overflow-hidden bg-white border border-swapcircle mb-4" role="tablist" aria-label="Swap history tabs">
+        <button
+          onClick={() => setActiveTab('all')}
+          aria-selected={activeTab === 'all'}
+          role="tab"
+          className={`px-4 py-2 text-sm font-medium ${activeTab === 'all' ? 'bg-swapcircle-alt text-swapcircle-primary' : 'text-swapcircle-secondary hover:text-swapcircle-primary'}`}
+        >
+          All
+        </button>
+        <button
+          onClick={() => setActiveTab('received')}
+          aria-selected={activeTab === 'received'}
+          role="tab"
+          className={`px-4 py-2 text-sm font-medium flex items-center gap-2 ${activeTab === 'received' ? 'bg-swapcircle-alt text-swapcircle-primary' : 'text-swapcircle-secondary hover:text-swapcircle-primary'}`}
+        >
+          <ArrowDownLeft className="w-4 h-4" />
+          <span>Received</span>
+          <span className="ml-1 text-xs text-swapcircle-tertiary">({receivedSwaps.length})</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('given')}
+          aria-selected={activeTab === 'given'}
+          role="tab"
+          className={`px-4 py-2 text-sm font-medium flex items-center gap-2 ${activeTab === 'given' ? 'bg-swapcircle-alt text-swapcircle-primary' : 'text-swapcircle-secondary hover:text-swapcircle-primary'}`}
+        >
+          <ArrowUpRight className="w-4 h-4" />
+          <span>Given Away</span>
+          <span className="ml-1 text-xs text-swapcircle-tertiary">({givenSwaps.length})</span>
+        </button>
+      </div>
+
+      {filteredSwaps.map((swap) => {
+        const itemImage = swap.item?.images?.[0] 
+          ? getImageUrl(swap.item.images[0])
+          : '/api/placeholder/300';
+        
+        return (
+          <div
+            key={swap.id}
+            className="border rounded-lg p-6 bg-white"
+          >
+            <div className="flex items-start gap-4">
+              {/* Item Image */}
+              <div className="w-24 h-24 rounded-lg overflow-hidden bg-swapcircle-alt flex-shrink-0">
+                <img
+                  src={itemImage}
+                  alt={swap.item?.title || 'Item'}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+
+              {/* Swap Details */}
+              <div className="flex-1">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="heading-primary text-lg font-semibold">
+                    {swap.item?.title || 'Unknown Item'}
+                  </h3>
+                  <span className="px-3 py-1 rounded-full text-xs font-medium bg-ok-wash text-ok">
+                    Completed
+                  </span>
+                </div>
+                
+                <div className="space-y-1 text-sm text-swapcircle-secondary mb-4">
+                  <p>
+                    <strong>{swap.item?.owner_id === user?.id ? 'Swapped with' : 'Received from'}:</strong>{' '}
+                    {swap.item?.owner_id === user?.id ? (
+                      // Given away - show the requester
+                      swap.requester?.username ? (
+                        <a
+                          href={`/profile/${swap.requester.username}`}
+                          className="text-swapcircle-primary hover:underline"
+                        >
+                          {swap.requester?.full_name || swap.requester?.username || 'Unknown'}
+                        </a>
+                      ) : (
+                        swap.requester?.full_name || swap.requester?.username || 'Unknown'
+                      )
+                    ) : (
+                      // Received - show the owner
+                      swap.owner?.username ? (
+                        <a
+                          href={`/profile/${swap.owner.username}`}
+                          className="text-swapcircle-primary hover:underline"
+                        >
+                          {swap.owner?.full_name || swap.owner?.username || 'Unknown'}
+                        </a>
+                      ) : (
+                        swap.owner?.full_name || swap.owner?.username || 'Unknown'
+                      )
+                    )}
+                  </p>
+                  <p>
+                    <strong>Credits:</strong> {swap.credits_required}
+                  </p>
+                  <p>
+                    <strong>Date:</strong>{' '}
+                    {new Date(swap.updated_at || swap.created_at).toLocaleDateString()}
+                  </p>
+                </div>
+
+                {/* View Item Link */}
+                {swap.item?.id && (
+                  <a
+                    href={`/product/${swap.item.id}`}
+                    className="text-swapcircle-primary hover:underline text-sm"
+                  >
+                    View Item →
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+

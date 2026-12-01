@@ -1,0 +1,434 @@
+@import "tailwindcss";
+
+/* ============================================================
+   SwapCircle — "Studio Mono" design system
+   Black on warm near-white. Sharp corners. Geist + Geist Mono.
+   Hierarchy from size / case / weight / hairlines — never hue.
+   ============================================================ */
+
+@theme {
+  /* Palette — near-white monochrome */
+  --color-paper: #FCFCF9;      /* page background (barely-there warm white) */
+  --color-surface: #FFFFFF;    /* cards, modals, inputs */
+  --color-ink: #141414;        /* primary text, fills, strong borders */
+  --color-ink-soft: #5C5C58;   /* secondary text */
+  --color-ink-faint: #9A9A94;  /* tertiary / placeholders */
+  --color-line: #E7E6E0;       /* hairline borders */
+
+  /* "accent" is now ink (no hue) so every accent utility reads black */
+  --color-accent: #141414;
+  --color-accent-deep: #000000;
+  --color-accent-wash: #F3F2ED; /* light grey wash: selected / among states */
+
+  /* single aesthetic highlight — warm terracotta, used sparingly (e.g. "swap") */
+  --color-highlight: #B65C3A;
+
+  /* marker / highlight → ink (no yellow) */
+  --color-pop: #141414;
+
+  /* State colours — muted, kept for usability only */
+  --color-ok: #3B7A57;
+  --color-ok-wash: #EEF3EF;
+  --color-err: #B4463A;
+  --color-err-wash: #F6EDEB;
+  --color-warn: #8A6D3B;
+  --color-warn-wash: #F3EEE4;
+
+  /* Radii — sharp */
+  --radius-card: 0px;
+  --radius-media: 0px;
+  --radius-field: 0px;
+
+  /* Floating-layer shadow (true overlays only) — faint, neutral */
+  --shadow-float: 0 18px 44px -16px rgba(20, 20, 20, 0.16);
+  --shadow-float-sm: 0 10px 26px -10px rgba(20, 20, 20, 0.12);
+}
+
+/* Fonts (variables set by next/font in layout.js) — inline so external vars resolve */
+@theme inline {
+  --font-display: var(--font-athena), ui-serif, Georgia, serif;
+  --font-sans: var(--font-aileron), ui-sans-serif, system-ui, sans-serif;
+  /* "mono" role → Aileron (airy all-caps UI chrome), no longer monospace */
+  --font-mono: var(--font-aileron), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-athena), ui-serif, Georgia, serif;
+  --font-fraunces: var(--font-fraunces), ui-serif, Georgia, serif;
+}
+
+/* ---- Sharp corners everywhere. Opt back into round with .is-round ---- */
+*:where(:not(.is-round)) {
+  border-radius: 0 !important;
+}
+
+/* ---- Root aliases (legacy var names → new tokens) ---- */
+:root {
+  --background: var(--color-paper);
+  --foreground: var(--color-ink);
+
+  --swapcircle-primary: var(--color-accent);
+  --swapcircle-primary-hover: var(--color-accent-deep);
+  --swapcircle-blue: var(--color-accent);
+  --swapcircle-light-blue: var(--color-accent);
+  --swapcircle-lighter-blue: var(--color-accent-wash);
+  --swapcircle-dark-blue: var(--color-accent-deep);
+  --swapcircle-very-light-blue: var(--color-accent-wash);
+
+  --swapcircle-neutral-50: var(--color-surface);
+  --swapcircle-neutral-100: var(--color-paper);
+  --swapcircle-neutral-200: #EFEEE9;
+  --swapcircle-neutral-300: var(--color-line);
+  --swapcircle-neutral-400: #CFCEC7;
+  --swapcircle-neutral-500: var(--color-ink-faint);
+  --swapcircle-neutral-600: #6E6C64;
+  --swapcircle-neutral-700: var(--color-ink-soft);
+  --swapcircle-neutral-800: #33322D;
+  --swapcircle-neutral-900: var(--color-ink);
+
+  --swapcircle-success: var(--color-ok);
+  --swapcircle-error: var(--color-err);
+  --swapcircle-warning: var(--color-warn);
+  --swapcircle-info: var(--color-ink);
+
+  --swapcircle-credit: var(--color-accent-wash);
+  --swapcircle-credit-text: var(--color-ink);
+
+  --swapcircle-background-alt: #F6F5F0;
+
+  --swapcircle-text-primary: var(--color-ink);
+  --swapcircle-text-secondary: var(--color-ink-soft);
+  --swapcircle-text-tertiary: var(--color-ink-faint);
+
+  --swapcircle-border: var(--color-line);
+  --swapcircle-border-hover: var(--color-ink);
+}
+
+/* ---- Base ---- */
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Display headlines (page + section titles) — uppercase, sharp */
+h1, h2 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+  line-height: 1.02;
+}
+
+/* Sub-headings / card titles — sentence case, tight */
+h3, h4, h5, h6 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+::selection {
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---- Typography helpers ---- */
+.font-display,
+.heading-primary,
+.heading-script {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* Uppercase tracked mono micro-label — tags, statuses, meta */
+.microlabel {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  line-height: 1.4;
+}
+
+/* ---- Buttons — square, mono, uppercase ---- */
+.btn-primary,
+.btn-accent,
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1.5rem;
+  min-height: 2.75rem;
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.btn-primary {
+  background-color: var(--color-ink);
+  color: var(--color-paper);
+  border: 1px solid var(--color-ink);
+}
+.btn-primary:hover {
+  background-color: var(--color-accent-deep);
+  border-color: var(--color-accent-deep);
+  color: #FFFFFF;
+}
+.btn-primary:disabled {
+  background-color: var(--color-ink-faint);
+  border-color: var(--color-ink-faint);
+  cursor: not-allowed;
+}
+
+/* accent == ink now; keep a distinct filled variant */
+.btn-accent {
+  background-color: var(--color-ink);
+  color: var(--color-paper);
+  border: 1px solid var(--color-ink);
+}
+.btn-accent:hover {
+  background-color: var(--color-accent-deep);
+  border-color: var(--color-accent-deep);
+}
+
+.btn-secondary {
+  background-color: transparent;
+  color: var(--color-ink);
+  border: 1px solid var(--color-ink);
+}
+.btn-secondary:hover {
+  background-color: var(--color-ink);
+  color: var(--color-paper);
+}
+
+.btn-credit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.5rem 1.125rem;
+  min-height: 2.25rem;
+  background-color: transparent;
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+.btn-credit:hover {
+  border-color: var(--color-ink);
+}
+
+/* ---- Fields — square ---- */
+.input-swapcircle {
+  width: 100%;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--color-line);
+  color: var(--color-ink);
+  background-color: var(--color-surface);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.input-swapcircle:focus {
+  outline: none;
+  border-color: var(--color-ink);
+  box-shadow: 0 0 0 2px var(--color-accent-wash);
+}
+.input-swapcircle::placeholder { color: var(--color-ink-faint); }
+
+.search-tube {
+  width: 100%;
+  padding: 0.625rem 1rem 0.625rem 2.75rem;
+  border: 1px solid var(--color-line);
+  color: var(--color-ink);
+  background-color: var(--color-surface);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+  font-size: 0.875rem;
+}
+.search-tube:focus {
+  outline: none;
+  border-color: var(--color-ink);
+  box-shadow: 0 0 0 2px var(--color-accent-wash);
+}
+.search-tube::placeholder { color: var(--color-ink-faint); }
+
+/* ---- Surfaces ---- */
+.card-swapcircle {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-line);
+}
+
+.section-swapcircle { background-color: var(--color-paper); padding: 3rem 1rem; }
+.section-swapcircle-alt { background-color: var(--swapcircle-background-alt); padding: 3rem 1rem; }
+
+.modal-backdrop {
+  background-color: rgba(20, 20, 20, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+/* Credit chip — hairline square, mono, small ink square marker */
+.chip-credit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.25rem 0.6rem;
+  background-color: transparent;
+  border: 1px solid var(--color-line);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+.chip-credit::before {
+  content: "";
+  width: 0.35rem;
+  height: 0.35rem;
+  background-color: var(--color-ink);
+  flex-shrink: 0;
+}
+
+/* ---- Legacy utility aliases (restyled → monochrome) ---- */
+.bg-swapcircle-primary { background-color: var(--color-ink); }
+.bg-swapcircle-white { background-color: var(--color-paper); }
+.bg-swapcircle-alt { background-color: var(--swapcircle-background-alt); }
+.bg-swapcircle-credit { background-color: var(--color-accent-wash); }
+.bg-swapcircle-success { background-color: var(--color-ok); }
+.bg-swapcircle-error { background-color: var(--color-err); }
+.bg-swapcircle-info { background-color: var(--color-ink); }
+.bg-swapcircle-very-light-blue { background-color: var(--color-accent-wash); }
+.bg-swapcircle-neutral-100 { background-color: var(--swapcircle-neutral-100); }
+
+.text-swapcircle-primary { color: var(--color-ink); }
+.text-swapcircle-secondary { color: var(--color-ink-soft); }
+.text-swapcircle-tertiary { color: var(--color-ink-faint); }
+.text-swapcircle-blue { color: var(--color-ink); }
+.text-swapcircle-credit { color: var(--color-ink); }
+.text-swapcircle-success { color: var(--color-ok); }
+.text-swapcircle-error { color: var(--color-err); }
+.text-swapcircle-info { color: var(--color-ink); }
+
+.border-swapcircle { border-color: var(--color-line); }
+.border-swapcircle-hover { border-color: var(--color-ink); }
+.border-swapcircle-primary { border-color: var(--color-ink); }
+
+.link-swapcircle { color: var(--color-ink); transition: color 160ms ease; }
+.link-swapcircle:hover { color: var(--color-ink-soft); }
+
+.icon-primary { color: var(--color-ink); }
+.icon-secondary { color: var(--color-ink-soft); }
+.icon-tertiary { color: var(--color-ink-faint); }
+.icon-credit { color: var(--color-ink); }
+
+/* ---- Listing availability states ---- */
+.listing-unavailable { transition: opacity 250ms ease, filter 250ms ease; opacity: 0.95; }
+.unavailable-overlay { position: absolute; inset: 0; background: rgba(20, 20, 20, 0.55); z-index: 5; }
+
+/* ---- Segmented tabs (swap history, etc.) — square ---- */
+.swap-history-tabs {
+  padding: 3px;
+  display: inline-flex;
+  gap: 0.25rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+}
+.swap-history-tabs button {
+  border: none;
+  background: transparent;
+  padding: 0.5rem 0.875rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--color-ink-soft);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.swap-history-tabs button:hover { background: var(--color-paper); color: var(--color-ink); }
+
+.tab-badge {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  padding: 0 6px;
+  font-size: 0.625rem;
+  font-family: var(--font-mono);
+}
+
+/* ---- Loading arc spinner (replaces empty-circle spinners) ---- */
+.spinner {
+  display: inline-block;
+  border: 2px solid var(--color-line);
+  border-top-color: var(--color-ink);
+  border-radius: 9999px !important; /* genuine circle */
+  animation: spin-slow 0.7s linear infinite;
+}
+
+/* ---- Animations ---- */
+@keyframes swap-bounce-left { 0% { transform: translateX(-80px); opacity: 0; } 100% { transform: translateX(0); opacity: 1; } }
+@keyframes swap-bounce-right { 0% { transform: translateX(80px); opacity: 0; } 100% { transform: translateX(0); opacity: 1; } }
+@keyframes swap-meet-left { 0% { transform: translateX(0); } 100% { transform: translateX(20px); } }
+@keyframes swap-meet-right { 0% { transform: translateX(0); } 100% { transform: translateX(-20px); } }
+@keyframes check-scale { 0% { transform: scale(0); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+@keyframes fade-in { 0% { opacity: 0; transform: translateY(-8px); } 100% { opacity: 1; transform: translateY(0); } }
+@keyframes rise-in { 0% { opacity: 0; transform: translateY(14px); } 100% { opacity: 1; transform: translateY(0); } }
+@keyframes slide-in-right { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+@keyframes float-y { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+
+.animate-swap-bounce-left { animation: swap-bounce-left 2s cubic-bezier(0.68, -0.6, 0.32, 1.6) forwards; }
+.animate-swap-bounce-right { animation: swap-bounce-right 2s cubic-bezier(0.68, -0.6, 0.32, 1.6) forwards; }
+.animate-swap-meet-left { animation: swap-meet-left 0.8s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
+.animate-swap-meet-right { animation: swap-meet-right 0.8s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
+.animate-check-scale { animation: check-scale 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) 1.8s forwards; }
+.animate-fade-in { animation: fade-in 0.3s ease-out forwards; }
+.animate-slide-in-right { animation: slide-in-right 0.3s ease-out; }
+.animate-spin-slow { animation: spin-slow 14s linear infinite; }
+.animate-float { animation: float-y 5s ease-in-out infinite; }
+.animate-float-slow { animation: float-y 7s ease-in-out infinite; }
+
+/* Staggered page-load reveal (hero) */
+.rise { opacity: 0; animation: rise-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.rise-1 { animation-delay: 0.05s; }
+.rise-2 { animation-delay: 0.15s; }
+.rise-3 { animation-delay: 0.25s; }
+.rise-4 { animation-delay: 0.35s; }
+
+/* Highlighted headline word — ink underline rule (no highlight) */
+.marker-pop {
+  position: relative;
+  white-space: nowrap;
+}
+.marker-pop::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0.02em;
+  height: 0.09em;
+  background: var(--color-ink);
+}
+
+/* ---- Scrollbar ---- */
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-track { background: var(--color-paper); }
+::-webkit-scrollbar-thumb { background: var(--color-line); border: 2px solid var(--color-paper); }
+::-webkit-scrollbar-thumb:hover { background: var(--color-ink-faint); }
