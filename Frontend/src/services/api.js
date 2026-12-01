@@ -97,6 +97,13 @@ async function refreshAccessToken() {
   }
 }
 
+// User-facing messages for failures the user can't fix themselves.
+// Technical details are logged to the console instead of shown on the page.
+const SERVER_ERROR_MESSAGE =
+  'Something went wrong on our end. Please try again in a moment.';
+const NETWORK_ERROR_MESSAGE =
+  "We can't reach SwapCircle right now. Please check your connection and try again.";
+
 /**
  * Make an API request
  */
@@ -182,6 +189,15 @@ async function apiRequest(endpoint, options = {}) {
         errorMessage = data.message;
       }
 
+      // Server-side failures (5xx) can carry internal details such as
+      // database or stack information. Log them for debugging, but show
+      // users a plain message. 4xx messages (validation, "insufficient
+      // credits", etc.) are meant for users and pass through unchanged.
+      if (response.status >= 500) {
+        console.error(`Server error ${response.status} on ${normalizedEndpoint}:`, errorMessage);
+        errorMessage = SERVER_ERROR_MESSAGE;
+      }
+
       const error = new Error(errorMessage);
       error.status = response.status;
       error.data = data;
@@ -203,10 +219,8 @@ async function apiRequest(endpoint, options = {}) {
     }
 
     if (error.name === 'TypeError' && error.message.includes('fetch')) {
-      console.error('Network error - Backend may not be running:', error);
-      throw new Error(
-        `Cannot connect to backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
+      console.error(`Network error - backend at ${API_BASE_URL} may not be running:`, error);
+      throw new Error(NETWORK_ERROR_MESSAGE);
     }
     if (error.message) {
       throw error;

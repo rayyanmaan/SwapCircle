@@ -39,8 +39,30 @@ describe('apiRequest', () => {
     await expect(apiRequest('/missing')).rejects.toThrow('Not found')
   })
 
-  test('handles network fetch TypeError gracefully', async () => {
+  test('handles network fetch TypeError with a friendly message', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
     global.fetch = jest.fn().mockImplementationOnce(() => { throw new TypeError('Failed to fetch') })
-    await expect(apiRequest('/x')).rejects.toThrow(/Cannot connect to backend/)
+    await expect(apiRequest('/x')).rejects.toThrow(/can't reach SwapCircle right now/)
+    console.error.mockRestore()
+  })
+
+  test('hides server error details behind a friendly message', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      headers: { get: jest.fn().mockReturnValue('application/json') },
+      json: async () => ({ detail: 'Database not connected. Primary MongoDB failed (bad auth)' }),
+      status: 503,
+      statusText: 'Service Unavailable'
+    })
+
+    const err = await apiRequest('/items/').catch((e) => e)
+    expect(err.message).toMatch(/Something went wrong on our end/)
+    expect(err.message).not.toMatch(/MongoDB|Database/)
+    expect(err.status).toBe(503)
+    // Technical detail is still available for debugging
+    expect(err.data.detail).toMatch(/MongoDB/)
+    expect(console.error).toHaveBeenCalled()
+    console.error.mockRestore()
   })
 })
