@@ -20,7 +20,7 @@ def test_get_swap_requests_requires_auth():
     import asyncio
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             item_routes.get_swap_requests(make_request_with_auth(None))
         )
     assert exc.value.status_code == 401
@@ -31,7 +31,7 @@ def test_get_swap_requests_invalid_token_structure():
     import asyncio
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             item_routes.get_swap_requests(make_request_with_auth("Bearer badtoken"))
         )
     assert exc.value.status_code == 401
@@ -56,7 +56,7 @@ def test_get_swap_history_requires_auth():
     import asyncio
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             item_routes.get_swap_history(make_request_with_auth(None))
         )
     assert exc.value.status_code == 401
@@ -66,7 +66,7 @@ def test_get_swap_history_invalid_token_structure():
     import asyncio
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             item_routes.get_swap_history(make_request_with_auth("Bearer badtoken"))
         )
     assert exc.value.status_code == 401

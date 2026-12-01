@@ -1,7 +1,11 @@
 import React from 'react'
 import { screen, waitFor } from '@testing-library/react'
 // Mock the Next app router so components that use useRouter do not require a mounted App Router
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn() }) }))
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => '/',
+}))
 import Home from './page'
 import { renderWithProviders } from '@/test-utils/renderWithProviders'
 

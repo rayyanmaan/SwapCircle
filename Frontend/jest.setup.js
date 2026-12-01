@@ -4,6 +4,28 @@ import '@testing-library/jest-dom'
 const fetchMock = require('jest-fetch-mock')
 fetchMock.enableMocks()
 
+// Default Next.js App Router mock. Components that call useRouter(),
+// useSearchParams() etc. need a mounted router, which jsdom tests don't have.
+// Individual test files can still override this with their own jest.mock().
+jest.mock('next/navigation', () => {
+  const router = {
+    push: jest.fn(),
+    replace: jest.fn(),
+    prefetch: jest.fn(),
+    back: jest.fn(),
+    forward: jest.fn(),
+    refresh: jest.fn(),
+  }
+  return {
+    useRouter: () => router,
+    useSearchParams: () => new URLSearchParams(),
+    usePathname: () => '/',
+    useParams: () => ({}),
+    redirect: jest.fn(),
+    notFound: jest.fn(),
+  }
+})
+
 // Provide a simple helper to clear localStorage and mocks between tests.
 beforeEach(() => {
   jest.clearAllMocks()

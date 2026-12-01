@@ -83,44 +83,67 @@ class TestCreateItem:
             assert response.status_code == 422
 
 
+def _mock_items_db(rows):
+    """Mock the items collection that GET /items/ queries directly."""
+    cursor = MagicMock()
+    cursor.to_list = AsyncMock(return_value=[dict(r) for r in rows])
+    items_col = MagicMock()
+    items_col.find = MagicMock(return_value=cursor)
+    db = MagicMock()
+    db.__getitem__.return_value = items_col
+    return db, items_col
+
+
 class TestListItems:
-    """Tests for GET /items/ endpoint."""
-    
+    """Tests for GET /items/ endpoint (anonymous requests, no geo context)."""
+
+    def _get(self, client, url, rows):
+        db, items_col = _mock_items_db(rows)
+        with patch("database.connection.get_db", return_value=db), \
+             patch("routes.item_routes.swap_service.get_pending_requests_for_item",
+                   new_callable=AsyncMock, return_value=[]):
+            response = client.get(url)
+        return response, items_col
+
     def test_list_items_success(self, client, mock_item):
         """Test listing all items."""
-        with patch("routes.item_routes.storage_service.list_items", new_callable=AsyncMock, return_value=[mock_item]):
-            with patch("routes.item_routes.swap_service.get_pending_requests_for_item", new_callable=AsyncMock, return_value=[]):
-                response = client.get("/items/")
-                assert response.status_code == 200
-                data = response.json()
-                assert isinstance(data, list)
-                assert len(data) > 0
-    
+        response, items_col = self._get(client, "/items/", [mock_item])
+        assert response.status_code == 200
+        data = response.json()
+        assert isinstance(data, list)
+        assert len(data) == 1
+        assert data[0]["title"] == mock_item["title"]
+        items_col.find.assert_called_once_with({})
+
     def test_list_items_filter_by_owner(self, client, mock_item):
         """Test listing items filtered by owner."""
-        with patch("routes.item_routes.storage_service.list_items", new_callable=AsyncMock, return_value=[mock_item]):
-            with patch("routes.item_routes.swap_service.get_pending_requests_for_item", new_callable=AsyncMock, return_value=[]):
-                response = client.get("/items/?owner_id=user123")
-                assert response.status_code == 200
-                data = response.json()
-                assert all(item["owner_id"] == "user123" for item in data)
-    
+        response, items_col = self._get(client, "/items/?owner_id=user123", [mock_item])
+        assert response.status_code == 200
+        assert all(item["owner_id"] == "user123" for item in response.json())
+        items_col.find.assert_called_once_with({"owner_id": "user123"})
+
     def test_list_items_filter_by_status(self, client, mock_item):
         """Test listing items filtered by status."""
-        with patch("routes.item_routes.storage_service.list_items", new_callable=AsyncMock, return_value=[mock_item]):
-            with patch("routes.item_routes.swap_service.get_pending_requests_for_item", new_callable=AsyncMock, return_value=[]):
-                response = client.get("/items/?status=available")
-                assert response.status_code == 200
-                data = response.json()
-                assert all(item["status"] == "available" for item in data)
-    
+        response, items_col = self._get(client, "/items/?status=available", [mock_item])
+        assert response.status_code == 200
+        assert all(item["status"] == "available" for item in response.json())
+        items_col.find.assert_called_once_with({"status": "available"})
+
+    def test_list_items_marks_pending(self, client, mock_item):
+        """Available items with an open swap request are reported as pending."""
+        db, _ = _mock_items_db([mock_item])
+        with patch("database.connection.get_db", return_value=db), \
+             patch("routes.item_routes.swap_service.get_pending_requests_for_item",
+                   new_callable=AsyncMock, return_value=[{"id": "req1"}]):
+            response = client.get("/items/")
+        assert response.status_code == 200
+        assert response.json()[0]["status"] == "pending"
+
     def test_list_items_empty(self, client):
         """Test listing items when none exist."""
-        with patch("routes.item_routes.storage_service.list_items", new_callable=AsyncMock, return_value=[]):
-            response = client.get("/items/")
-            assert response.status_code == 200
-            data = response.json()
-            assert data == []
+        response, _ = self._get(client, "/items/", [])
+        assert response.status_code == 200
+        assert response.json() == []
 
 
 class TestGetItem:
