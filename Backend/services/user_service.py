@@ -178,6 +178,18 @@ async def update_user(
         "facebook_url",
         "twitter_handle",
         "linkedin_url",
+        # Campus / onboarding
+        "location",
+        "university",
+        "campus",
+        "city",
+        "country",
+        "campus_lat",
+        "campus_lng",
+        "onboarding_complete",
+        # Membership (set only by membership routes, never by profile edits)
+        "membership_tier",
+        "membership_bonus_last_granted",
     }
     # filter updates to allowed keys
     filtered = {k: v for k, v in updates.items() if k in allowed}

@@ -22,15 +22,9 @@ from services.user_service import get_user_by_id, update_user
 from services.payment_service import get_payment_service
 from utils.constants import TRANSACTION_TYPE_MEMBERSHIP_BONUS
 from routes.credit_routes import get_current_user_id
+from models.payment_model import CardData
 
 router = APIRouter(prefix="/membership", tags=["membership"])
-
-
-class CardData(BaseModel):
-    cardNumber: str
-    expiryDate: str
-    cvv: str
-    cardholderName: str
 
 
 class UpgradeRequest(BaseModel):

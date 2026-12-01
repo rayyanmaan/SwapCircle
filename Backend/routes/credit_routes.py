@@ -7,12 +7,15 @@ from services import credit_service, auth_service
 from models.transaction_model import TransactionCreate, TransactionOut
 from config_defaults.credit_config import CREDIT_PACKS, get_pack
 from utils.constants import TRANSACTION_TYPE_TOPUP
+from models.payment_model import CardData
+from services.payment_service import get_payment_service
 
 router = APIRouter(prefix="/credits", tags=["credits"])
 
 
 class TopupRequest(BaseModel):
     pack_id: str
+    cardData: CardData
 
 
 def get_current_user_id(authorization: Optional[str] = Header(None)) -> str:
@@ -46,24 +49,9 @@ async def get_balance(user_id: str = Depends(get_current_user_id)):
         )
 
 
-@router.post("/add")
-async def add_credits(amount: float, user_id: str = Depends(get_current_user_id)):
-    """Add credits to user's account"""
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Amount must be positive")
-
-    try:
-        new_balance = await credit_service.add_credits(user_id, amount)
-        return {
-            "user_id": user_id,
-            "amount_added": amount,
-            "new_balance": new_balance,
-            "message": f"Successfully added {amount} credits",
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error adding credits: {str(e)}")
+# There is intentionally no public "add credits" endpoint. Credits are only
+# granted by listing items, approved swaps, refunds, membership bonuses and
+# paid top-ups (see /topup), all of which go through credit_service.
 
 
 @router.post("/deduct")
@@ -116,16 +104,27 @@ async def topup_credits(
 ):
     """Purchase a credit top-up pack.
 
-    This is the in-app purchase entry point. Payment processing is
-    intentionally not implemented here — once payment succeeds via the
-    payment provider, the client (or a webhook) calls this endpoint to
-    credit the user's account.
+    The card is validated and charged through the configured payment
+    provider (a mock provider by default) before any credits are added.
     """
     pack = get_pack(payload.pack_id)
     if not pack:
         raise HTTPException(
             status_code=404, detail=f"Unknown pack: {payload.pack_id}"
         )
+
+    if not payload.cardData.cardholderName.strip():
+        raise HTTPException(status_code=400, detail="Cardholder name is required")
+
+    payment_result = get_payment_service().process_payment(
+        payload.cardData.model_dump()
+        if hasattr(payload.cardData, "model_dump")
+        else payload.cardData.dict(),
+        tier_id=f"pack:{pack['id']}",
+        user_id=user_id,
+    )
+    if not payment_result["success"]:
+        raise HTTPException(status_code=400, detail=payment_result["error"])
 
     try:
         new_balance = await credit_service.add_credits(
@@ -142,6 +141,7 @@ async def topup_credits(
             "pack": pack,
             "credits_added": pack["credits"],
             "new_balance": new_balance,
+            "transaction_id": payment_result.get("transaction_id"),
         }
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

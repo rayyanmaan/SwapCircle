@@ -40,51 +40,6 @@ class TestGetBalance:
         assert response.status_code == 401
 
 
-class TestAddCredits:
-    """Tests for POST /credits/add endpoint."""
-    
-    def test_add_credits_success(self, client, mock_user, mock_token):
-        """Test adding credits."""
-        app.dependency_overrides[get_current_user_id] = lambda: mock_user["id"]
-        try:
-            with patch("services.credit_service.add_credits", new_callable=AsyncMock, return_value=12.0):
-                response = client.post(
-                    "/credits/add?amount=2.0",
-                    headers={"Authorization": f"Bearer {mock_token}"}
-                )
-                assert response.status_code == 200
-                data = response.json()
-                assert data["amount_added"] == 2.0
-                assert data["new_balance"] == 12.0
-        finally:
-            app.dependency_overrides.clear()
-    
-    def test_add_credits_negative_amount(self, client, mock_user, mock_token):
-        """Test adding negative credits (should fail)."""
-        app.dependency_overrides[get_current_user_id] = lambda: mock_user["id"]
-        try:
-            response = client.post(
-                "/credits/add?amount=-1.0",
-                headers={"Authorization": f"Bearer {mock_token}"}
-            )
-            assert response.status_code == 400
-            assert "must be positive" in response.json()["detail"]
-        finally:
-            app.dependency_overrides.clear()
-    
-    def test_add_credits_zero_amount(self, client, mock_user, mock_token):
-        """Test adding zero credits (should fail)."""
-        app.dependency_overrides[get_current_user_id] = lambda: mock_user["id"]
-        try:
-            response = client.post(
-                "/credits/add?amount=0",
-                headers={"Authorization": f"Bearer {mock_token}"}
-            )
-            assert response.status_code == 400
-        finally:
-            app.dependency_overrides.clear()
-
-
 class TestDeductCredits:
     """Tests for POST /credits/deduct endpoint."""
     

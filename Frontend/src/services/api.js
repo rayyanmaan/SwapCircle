@@ -950,10 +950,10 @@ export const creditsAPI = {
   async listPacks() {
     return apiRequest('/credits/packs');
   },
-  async purchasePack(packId) {
+  async purchasePack(packId, cardData) {
     return apiRequest('/credits/topup', {
       method: 'POST',
-      body: { pack_id: packId },
+      body: { pack_id: packId, cardData },
     });
   },
 };

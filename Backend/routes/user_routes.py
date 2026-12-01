@@ -275,12 +275,13 @@ async def patch_user(user_id: str, request: Request):
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON body"
         )
 
-    # Whitelist allowed update fields
+    # Whitelist allowed update fields. Credits and membership tier are
+    # deliberately excluded: they change only through swaps, payments and
+    # the membership routes, never through a profile edit.
     allowed_fields = {
         "username",
         "full_name",
         "bio",
-        "credits",
         "profile_pic",
         "instagram_handle",
         "whatsapp_number",
