@@ -1,0 +1,150 @@
+"""A small end-to-end test world for swap features.
+
+Runs the real routes and services against the in-memory FakeDB, with a fake
+credit ledger and fake users, so tests can check balances, statuses and the
+guarded updates through the API exactly as the app uses them.
+"""
+
+from contextlib import ExitStack
+from unittest.mock import AsyncMock, patch
+
+from bson import ObjectId
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from tests.fake_mongo import FakeDB
+
+
+class SwapWorld:
+    """owner lists an item; buyer requests it; third is an unrelated user."""
+
+    def __init__(self, item_credits: float = 3.0):
+        self.db = FakeDB()
+        self.balances = {"owner": 10.0, "buyer": 10.0, "third": 10.0}
+        self.ledger = []  # (user_id, amount, transaction_type)
+        self.users = {
+            uid: {
+                "id": uid,
+                "email": f"{uid}@example.com",
+                "username": uid,
+                "full_name": uid.title(),
+                "email_verified": True,
+                "onboarding_complete": True,
+            }
+            for uid in self.balances
+        }
+        item_oid = ObjectId()
+        self.item_id = str(item_oid)
+        self.db["items"].docs.append(
+            {
+                "_id": item_oid,
+                "title": "Olive jacket",
+                "description": "A jacket",
+                "category": "tops",
+                "size": "M",
+                "condition": "good",
+                "credits": item_credits,
+                "owner_id": "owner",
+                "status": "available",
+                "images": [],
+            }
+        )
+        self.add_credits_mock = AsyncMock(side_effect=self._add)
+        self.refund_mock = AsyncMock(side_effect=self._refund)
+        self.notify_mock = AsyncMock(return_value={"id": "n1"})
+        self._stack = ExitStack()
+
+    # ---- fake services -------------------------------------------------
+    def _user(self, user_id):
+        user = self.users.get(user_id)
+        if not user:
+            return None
+        return {**user, "credits": self.balances[user_id]}
+
+    async def _get_user(self, user_id):
+        return self._user(user_id)
+
+    async def _add(self, user_id, amount, transaction_type="credit_add", description=None):
+        self.balances[user_id] += amount
+        self.ledger.append((user_id, amount, transaction_type))
+        return self.balances[user_id]
+
+    async def _refund(self, user_id, amount, description=None, transaction_type="credit_add"):
+        return await self._add(user_id, amount, transaction_type, description)
+
+    async def _deduct(self, user_id, amount, transaction_type="credit_deduct", description=None):
+        if self.balances[user_id] < amount:
+            raise ValueError("Insufficient credits")
+        self.balances[user_id] -= amount
+        self.ledger.append((user_id, -amount, transaction_type))
+        return self.balances[user_id]
+
+    @staticmethod
+    def _auth(request):
+        user_id = request.headers.get("x-test-user")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        return user_id
+
+    # ---- lifecycle -----------------------------------------------------
+    def __enter__(self):
+        db = self.db
+        targets = {
+            "services.swap_service.get_db": lambda: db,
+            "services.swap_service._get_db_optional": lambda: db,
+            "services.storage_service.get_db": lambda: db,
+            "services.storage_service._get_db_optional": lambda: db,
+            "services.auth_service.get_user_id_from_request": self._auth,
+        }
+        for target, fn in targets.items():
+            self._stack.enter_context(patch(target, side_effect=fn))
+        for target in (
+            "routes.swap_routes.get_user_by_id",
+            "routes.item_routes.get_user_by_id",
+            "services.user_service.get_user_by_id",
+        ):
+            self._stack.enter_context(patch(target, side_effect=self._get_user))
+        self._stack.enter_context(patch("services.credit_service.add_credits", self.add_credits_mock))
+        self._stack.enter_context(patch("services.credit_service.refund_credits", self.refund_mock))
+        self._stack.enter_context(
+            patch("services.credit_service.deduct_credits", AsyncMock(side_effect=self._deduct))
+        )
+        self._stack.enter_context(
+            patch("services.notification_service.create_notification", self.notify_mock)
+        )
+        from main import app
+
+        self.client = TestClient(app)
+        return self
+
+    def __exit__(self, *exc):
+        self._stack.close()
+
+    # ---- helpers ---------------------------------------------------------
+    def call(self, method, path, user=None, **kwargs):
+        headers = kwargs.pop("headers", {})
+        if user:
+            headers["x-test-user"] = user
+        return self.client.request(method, path, headers=headers, **kwargs)
+
+    def request_swap(self, user="buyer"):
+        res = self.call("POST", f"/swaps/items/{self.item_id}/request", user)
+        assert res.status_code == 200, res.text
+        return res.json()["request_id"]
+
+    def approve(self, request_id, user="owner"):
+        return self.call(
+            "POST", f"/swaps/items/{self.item_id}/requests/{request_id}/approve", user
+        )
+
+    def confirm(self, request_id, user="buyer"):
+        return self.call("POST", f"/swaps/requests/{request_id}/confirm", user)
+
+    def swap_doc(self, request_id):
+        return next(d for d in self.db["swap_requests"].docs if str(d["_id"]) == request_id)
+
+    def item_doc(self):
+        return self.db["items"].docs[0]
+
+    def payments_to(self, user_id, transaction_type="swap_credit"):
+        return [e for e in self.ledger if e[0] == user_id and e[2] == transaction_type]
