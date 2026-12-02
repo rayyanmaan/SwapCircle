@@ -7,6 +7,7 @@ from typing import Dict, Any, List, Optional
 from bson import ObjectId
 from datetime import datetime
 from database.connection import get_db
+from models.swap_request_model import ACTIVE_SWAP_STATUSES, ENDED_SWAP_STATUSES
 
 
 def _get_db_optional():
@@ -27,8 +28,19 @@ def _convert_id(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return doc
 
 
+def _id_filter(request_id: str) -> Dict[str, Any]:
+    """Match a swap request by Mongo ObjectId, or by a plain string id."""
+    try:
+        return {"_id": ObjectId(request_id)}
+    except Exception:
+        return {"id": request_id}
+
+
 async def create_swap_request(
-    item_id: str, requester_id: str, credits_required: float
+    item_id: str,
+    requester_id: str,
+    credits_required: float,
+    owner_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create a new swap request."""
     db = get_db()
@@ -37,8 +49,11 @@ async def create_swap_request(
     request = {
         "item_id": item_id,
         "requester_id": requester_id,
+        # Stored so the swap still knows its owner if the item is later deleted.
+        "owner_id": owner_id,
         "credits_required": credits_required,
-        "status": "pending",  # pending, approved, rejected, cancelled
+        # pending, approved, completed, rejected, cancelled
+        "status": "pending",
         "created_at": datetime.now().isoformat(),
         "updated_at": datetime.now().isoformat(),
     }
@@ -146,26 +161,110 @@ async def get_monthly_requests_count_for_user(requester_id: str) -> int:
         return len(requests)
 
 
-async def get_approved_swaps_for_user(user_id: str) -> List[Dict[str, Any]]:
-    """Get all approved swap requests where user is either owner or requester."""
+async def get_requests_for_owner(
+    owner_id: str, statuses: tuple = ACTIVE_SWAP_STATUSES
+) -> List[Dict[str, Any]]:
+    """Get swap requests in the given statuses for items owned by a user."""
     from services.storage_service import get_item
 
     db = get_db()
     swap_requests_collection = db["swap_requests"]
-    cursor = swap_requests_collection.find({"status": "approved"})
-    approved_swaps_list = await cursor.to_list(length=None)
+    cursor = swap_requests_collection.find({"status": {"$in": list(statuses)}})
+    candidates = await cursor.to_list(length=None)
 
-    approved_swaps = []
-    for req in approved_swaps_list:
-        item = await get_item(req.get("item_id"))
-        item_owner_id = item.get("owner_id") if item else None
-        requester_id = req.get("requester_id")
+    owner_requests = []
+    for req in candidates:
+        req_owner_id = req.get("owner_id")
+        if not req_owner_id:
+            item = await get_item(req.get("item_id"))
+            req_owner_id = item.get("owner_id") if item else None
+        if req_owner_id == owner_id:
+            owner_requests.append(_convert_id(req))
 
-        # Include if user is the owner or the requester
-        if item_owner_id == user_id or requester_id == user_id:
-            approved_swaps.append(_convert_id(req))
+    return owner_requests
 
-    return approved_swaps
+
+async def get_active_requests_for_item(item_id: str) -> List[Dict[str, Any]]:
+    """Get requests on an item that are still in progress (pending or approved)."""
+    db = _get_db_optional()
+    if db is None:
+        return []
+    cursor = db["swap_requests"].find(
+        {"item_id": item_id, "status": {"$in": list(ACTIVE_SWAP_STATUSES)}}
+    )
+    requests = await cursor.to_list(length=None)
+    return [_convert_id(req) for req in requests]
+
+
+async def get_held_credits(user_id: str) -> float:
+    """Sum of credits_required across the user's pending and approved requests.
+
+    These credits have left the user's balance but have not been paid to anyone
+    yet, so they are shown as "on hold".
+    """
+    db = _get_db_optional()
+    if db is None:
+        return 0.0
+    cursor = db["swap_requests"].find(
+        {"requester_id": user_id, "status": {"$in": list(ACTIVE_SWAP_STATUSES)}}
+    )
+    requests = await cursor.to_list(length=None)
+    return float(sum(req.get("credits_required", 0) or 0 for req in requests))
+
+
+async def get_ended_swaps_for_user(user_id: str) -> List[Dict[str, Any]]:
+    """Get swaps that have ended (see ENDED_SWAP_STATUSES) where the user is
+    either the owner or the requester."""
+    from services.storage_service import get_item
+
+    db = get_db()
+    swap_requests_collection = db["swap_requests"]
+    cursor = swap_requests_collection.find(
+        {"status": {"$in": list(ENDED_SWAP_STATUSES)}}
+    )
+    ended = await cursor.to_list(length=None)
+
+    swaps = []
+    for req in ended:
+        item_owner_id = req.get("owner_id")
+        if not item_owner_id:
+            item = await get_item(req.get("item_id"))
+            item_owner_id = item.get("owner_id") if item else None
+        if item_owner_id == user_id or req.get("requester_id") == user_id:
+            swaps.append(_convert_id(req))
+
+    return swaps
+
+
+async def transition_swap_request(
+    request_id: str,
+    from_status: str,
+    to_status: str,
+    extra_fields: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Move a request from one status to another, but only if it is still in
+    from_status.
+
+    This is a single guarded update, so two calls racing on the same request
+    (for example Got it twice) can never both succeed. Returns the updated
+    request, or None if the request was not in from_status any more.
+    """
+    db = get_db()
+    swap_requests_collection = db["swap_requests"]
+
+    id_filter = _id_filter(request_id)
+    update_data = {
+        "status": to_status,
+        "updated_at": datetime.now().isoformat(),
+        **(extra_fields or {}),
+    }
+    result = await swap_requests_collection.update_one(
+        {**id_filter, "status": from_status}, {"$set": update_data}
+    )
+    if result.modified_count == 0:
+        return None
+    request = await swap_requests_collection.find_one(id_filter)
+    return _convert_id(request)
 
 
 async def update_swap_request(request_id: str, status: str) -> Optional[Dict[str, Any]]:
