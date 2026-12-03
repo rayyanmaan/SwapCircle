@@ -94,6 +94,7 @@ class SwapWorld:
             "services.swap_service._get_db_optional": lambda: db,
             "services.storage_service.get_db": lambda: db,
             "services.storage_service._get_db_optional": lambda: db,
+            "database.connection.get_db": lambda: db,
             "services.auth_service.get_user_id_from_request": self._auth,
         }
         for target, fn in targets.items():
@@ -140,6 +141,14 @@ class SwapWorld:
     def confirm(self, request_id, user="buyer"):
         return self.call("POST", f"/swaps/requests/{request_id}/confirm", user)
 
+    def decline(self, request_id, reason="wrong_size", note=None, user="buyer"):
+        body = {"reason": reason}
+        if note is not None:
+            body["note"] = note
+        return self.call(
+            "POST", f"/swaps/requests/{request_id}/decline-at-pickup", user, json=body
+        )
+
     def swap_doc(self, request_id):
         return next(d for d in self.db["swap_requests"].docs if str(d["_id"]) == request_id)
 
@@ -147,4 +156,7 @@ class SwapWorld:
         return self.db["items"].docs[0]
 
     def payments_to(self, user_id, transaction_type="swap_credit"):
+        return [e for e in self.ledger if e[0] == user_id and e[2] == transaction_type]
+
+    def refunds_to(self, user_id, transaction_type="credit_add"):
         return [e for e in self.ledger if e[0] == user_id and e[2] == transaction_type]
