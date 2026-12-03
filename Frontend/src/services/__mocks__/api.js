@@ -43,6 +43,10 @@ const itemsAPI = {
   rejectSwapRequest: jest.fn(async () => ({ status: 'rejected' })),
   cancelSwapRequest: jest.fn(async () => ({ status: 'cancelled' })),
   confirmSwap: jest.fn(async () => ({ status: 'completed', message: 'Swap complete.' })),
+  declineAtPickup: jest.fn(async () => ({
+    status: 'declined_at_pickup',
+    message: 'Your 3 credits are back.',
+  })),
 }
 
 module.exports = {
