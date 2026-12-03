@@ -4,11 +4,30 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
+import { creditsPhrase, displayName } from '@/utils/credits';
 import { useAuth } from '@/contexts/AuthContext';
-import { theme } from '@/styles/theme';
 import { Check } from '@/components/icons';
 import ConfirmationModal from './ConfirmationModal';
 import SwapProcessingModal from './SwapProcessingModal';
+
+// Status labels for the swap cards. Monochrome per Studio Mono; only the
+// end states use the reserved ok / err colours.
+const STATUS_LABELS = {
+  pending: { label: 'Pending', className: 'text-ink-soft border-line' },
+  approved: { label: 'Awaiting pickup', className: 'text-ink border-ink' },
+  completed: { label: 'Completed', className: 'text-ok border-ok' },
+  rejected: { label: 'Rejected', className: 'text-err border-err' },
+  cancelled: { label: 'Cancelled', className: 'text-ink-faint border-line' },
+};
+
+function StatusLabel({ status }) {
+  const info = STATUS_LABELS[status] || STATUS_LABELS.pending;
+  return (
+    <span className={`microlabel border px-2 py-1 whitespace-nowrap ${info.className}`}>
+      {info.label}
+    </span>
+  );
+}
 
 export default function SwapRequests() {
   const router = useRouter();
@@ -38,6 +57,16 @@ export default function SwapRequests() {
   const [cancelLoading, setCancelLoading] = useState(false);
   const [showCancelSuccess, setShowCancelSuccess] = useState(false);
 
+  // Got it (buyer confirms pickup)
+  const [confirmingRequest, setConfirmingRequest] = useState(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const reloadRequests = async () => {
+    const data = await itemsAPI.getSwapRequests();
+    setSwapRequests(data);
+  };
+
   useEffect(() => {
     const fetchSwapRequests = async () => {
       try {
@@ -53,10 +82,12 @@ export default function SwapRequests() {
       }
     };
 
-    if (user) {
+    if (user?.id) {
       fetchSwapRequests();
     }
-  }, [user]);
+    // Reload when the signed-in account changes, not on every user refresh
+    // (Got it refreshes the user to update held credits).
+  }, [user?.id]);
 
   // ===== APPROVE HANDLERS =====
   const openApproveConfirm = (itemId, requestId) => {
@@ -71,18 +102,11 @@ export default function SwapRequests() {
     setApproveLoading(true);
     try {
       await itemsAPI.approveSwapRequest(approvingItemId, approvingRequestId);
-      
-      // Refresh user data to get updated credits
-      if (refreshUser) {
-        await refreshUser();
-      }
 
       setShowApproveConfirm(false);
       setShowApproveSuccess(true);
 
-      // Refresh swap requests
-      const data = await itemsAPI.getSwapRequests();
-      setSwapRequests(data);
+      await reloadRequests();
     } catch (err) {
       console.error('Error approving swap request:', err);
       alert(err.message || 'Failed to approve swap request');
@@ -107,13 +131,11 @@ export default function SwapRequests() {
     setRejectLoading(true);
     try {
       await itemsAPI.rejectSwapRequest(rejectingItemId, rejectingRequestId);
-      
+
       setShowRejectConfirm(false);
       setShowRejectSuccess(true);
 
-      // Refresh swap requests
-      const data = await itemsAPI.getSwapRequests();
-      setSwapRequests(data);
+      await reloadRequests();
     } catch (err) {
       console.error('Error rejecting swap request:', err);
       alert(err.message || 'Failed to reject swap request');
@@ -138,13 +160,11 @@ export default function SwapRequests() {
     setCancelLoading(true);
     try {
       await itemsAPI.cancelSwapRequest(cancelingItemId);
-      
+
       setShowCancelConfirm(false);
       setShowCancelSuccess(true);
 
-      // Refresh swap requests
-      const data = await itemsAPI.getSwapRequests();
-      setSwapRequests(data);
+      await reloadRequests();
     } catch (err) {
       console.error('Error cancelling swap request:', err);
       alert(err.message || 'Failed to cancel swap request');
@@ -153,6 +173,29 @@ export default function SwapRequests() {
       setCancelLoading(false);
       setCancelingItemId(null);
       setCancelingRequestId(null);
+    }
+  };
+
+  // ===== GOT IT (CONFIRM PICKUP) HANDLERS =====
+  const handleGotItConfirm = async () => {
+    if (!confirmingRequest) return;
+
+    setConfirmLoading(true);
+    try {
+      const result = await itemsAPI.confirmSwap(confirmingRequest.id);
+      setConfirmingRequest(null);
+      setNotice(result?.message || 'Swap complete.');
+      await reloadRequests();
+      // Held credits on the profile change once the swap completes
+      if (refreshUser) {
+        await refreshUser();
+      }
+    } catch (err) {
+      console.error('Error confirming swap:', err);
+      alert(err.message || 'Failed to confirm the swap');
+      setConfirmingRequest(null);
+    } finally {
+      setConfirmLoading(false);
     }
   };
 
@@ -192,6 +235,24 @@ export default function SwapRequests() {
 
   return (
     <div className="space-y-8">
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-4 p-4 bg-ok-wash border border-ok/30 text-ok"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Check className="w-4 h-4" /> {notice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="microlabel text-ok hover:opacity-70"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Requests for my items (as owner) */}
       <div>
         <h2 className="heading-primary text-2xl font-bold mb-4">
@@ -202,26 +263,26 @@ export default function SwapRequests() {
         ) : (
           <div className="space-y-4">
             {swapRequests.as_owner.map((request) => {
-              const itemImage = request.item?.images?.[0] 
+              const itemImage = request.item?.images?.[0]
                 ? getImageUrl(request.item.images[0])
                 : '/api/placeholder/300';
-              
+
               const handleItemClick = (e) => {
                 // Prevent click if it came from a button
                 if (e.target.closest('button')) return;
                 router.push(`/product/${request.item?.id}`);
               };
-              
+
               return (
                 <div
                   key={request.id}
-                  className="border rounded-lg p-6 bg-white cursor-pointer hover:shadow-lg transition-shadow"
+                  className="border border-line p-6 bg-white cursor-pointer hover:border-ink transition-colors"
                   onClick={handleItemClick}
                 >
                   <div className="flex items-start gap-4">
                     {/* Item Image - Clickable */}
-                    <div 
-                      className="w-24 h-24 rounded-lg overflow-hidden bg-swapcircle-alt flex-shrink-0"
+                    <div
+                      className="w-24 h-24 overflow-hidden bg-swapcircle-alt flex-shrink-0"
                     >
                       <img
                         src={itemImage}
@@ -232,15 +293,18 @@ export default function SwapRequests() {
 
                     {/* Request Details */}
                     <div className="flex-1">
-                      <h3 
-                        className="heading-primary text-lg font-semibold mb-2"
-                      >
-                        {request.item?.title || 'Unknown Item'}
-                      </h3>
+                      <div className="flex items-start justify-between gap-3 mb-2">
+                        <h3
+                          className="heading-primary text-lg font-semibold"
+                        >
+                          {request.item?.title || 'Unknown Item'}
+                        </h3>
+                        <StatusLabel status={request.status} />
+                      </div>
                       <div className="space-y-1 text-sm text-swapcircle-secondary mb-4">
                         <p>
                           <strong>Requested by:</strong>{' '}
-                          {request.requester?.full_name || request.requester?.username || 'Unknown'}
+                          {displayName(request.requester, 'Unknown')}
                         </p>
                         <p>
                           <strong>Credits required:</strong> {request.credits_required}
@@ -251,27 +315,36 @@ export default function SwapRequests() {
                         </p>
                       </div>
 
-                      {/* Action Buttons */}
-                      <div className="flex gap-3">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openApproveConfirm(request.item_id, request.id);
-                          }}
-                          className="btn-primary px-6 py-2"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openRejectConfirm(request.item_id, request.id);
-                          }}
-                          className="btn-secondary px-6 py-2"
-                        >
-                          Reject
-                        </button>
-                      </div>
+                      {request.status === 'approved' ? (
+                        <p className="text-sm text-ink">
+                          {creditsPhrase(request.credits_required)}{' '}
+                          {Number(request.credits_required) === 1 ? 'is' : 'are'} reserved for you.
+                          {' '}You&apos;ll get {Number(request.credits_required) === 1 ? 'it' : 'them'} when{' '}
+                          {displayName(request.requester)} confirms.
+                        </p>
+                      ) : (
+                        /* Action Buttons */
+                        <div className="flex gap-3">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openApproveConfirm(request.item_id, request.id);
+                            }}
+                            className="btn-primary px-6 py-2"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRejectConfirm(request.item_id, request.id);
+                            }}
+                            className="btn-secondary px-6 py-2"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -291,34 +364,9 @@ export default function SwapRequests() {
         ) : (
           <div className="space-y-4">
             {swapRequests.as_requester.map((request) => {
-              const itemImage = request.item?.images?.[0] 
+              const itemImage = request.item?.images?.[0]
                 ? getImageUrl(request.item.images[0])
                 : '/api/placeholder/300';
-              
-              const statusColors = {
-                pending: {
-                  bg: theme.colors.pending,
-                  text: theme.colors.pendingText,
-                  label: 'Pending',
-                },
-                approved: {
-                  bg: '#DCFCE7',
-                  text: '#166534',
-                  label: 'Approved',
-                },
-                rejected: {
-                  bg: '#FEE2E2',
-                  text: '#991B1B',
-                  label: 'Rejected',
-                },
-                cancelled: {
-                  bg: '#F3F4F6',
-                  text: '#374151',
-                  label: 'Cancelled',
-                },
-              };
-
-              const statusInfo = statusColors[request.status] || statusColors.pending;
 
               const handleItemClick = (e) => {
                 // Prevent click if it came from a button
@@ -329,13 +377,13 @@ export default function SwapRequests() {
               return (
                 <div
                   key={request.id}
-                  className="border rounded-lg p-6 bg-white cursor-pointer hover:shadow-lg transition-shadow"
+                  className="border border-line p-6 bg-white cursor-pointer hover:border-ink transition-colors"
                   onClick={handleItemClick}
                 >
                   <div className="flex items-start gap-4">
                     {/* Item Image - Clickable */}
-                    <div 
-                      className="w-24 h-24 rounded-lg overflow-hidden bg-swapcircle-alt flex-shrink-0"
+                    <div
+                      className="w-24 h-24 overflow-hidden bg-swapcircle-alt flex-shrink-0"
                     >
                       <img
                         src={itemImage}
@@ -346,21 +394,13 @@ export default function SwapRequests() {
 
                     {/* Request Details */}
                     <div className="flex-1">
-                      <div className="flex items-center justify-between mb-2">
-                        <h3 
+                      <div className="flex items-start justify-between gap-3 mb-2">
+                        <h3
                           className="heading-primary text-lg font-semibold"
                         >
                           {request.item?.title || 'Unknown Item'}
                         </h3>
-                        <span
-                          className="px-3 py-1 rounded-full text-xs font-medium"
-                          style={{
-                            backgroundColor: statusInfo.bg,
-                            color: statusInfo.text,
-                          }}
-                        >
-                          {statusInfo.label}
-                        </span>
+                        <StatusLabel status={request.status} />
                       </div>
                       <div className="space-y-1 text-sm text-swapcircle-secondary">
                         <p>
@@ -376,8 +416,14 @@ export default function SwapRequests() {
                           </p>
                         )}
                         {request.status === 'approved' && (
+                          <p className="text-ink mt-2">
+                            Your {creditsPhrase(request.credits_required)}{' '}
+                            {Number(request.credits_required) === 1 ? 'is' : 'are'} on hold until you have the item.
+                          </p>
+                        )}
+                        {request.status === 'completed' && (
                           <p className="text-ok mt-2 inline-flex items-center gap-1.5">
-                            <Check className="w-4 h-4" /> Swap approved! Credits have been transferred.
+                            <Check className="w-4 h-4" /> Swap complete.
                           </p>
                         )}
                         {request.status === 'rejected' && (
@@ -386,7 +432,7 @@ export default function SwapRequests() {
                           </p>
                         )}
                         {request.status === 'cancelled' && (
-                          <p className="text-gray-600 mt-2">
+                          <p className="text-ink-faint mt-2">
                             Swap request was cancelled.
                           </p>
                         )}
@@ -406,6 +452,21 @@ export default function SwapRequests() {
                           </button>
                         </div>
                       )}
+
+                      {/* Got it - buyer confirms they have the item */}
+                      {request.status === 'approved' && (
+                        <div className="mt-4 flex gap-3">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmingRequest(request);
+                            }}
+                            className="btn-primary px-6 py-2"
+                          >
+                            Got it
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -417,11 +478,28 @@ export default function SwapRequests() {
 
       {/* ===== MODALS ===== */}
 
+      {/* Got it Confirmation Modal */}
+      <ConfirmationModal
+        isOpen={!!confirmingRequest}
+        title="Confirm you have the item?"
+        message={
+          confirmingRequest
+            ? `Your ${creditsPhrase(confirmingRequest.credits_required)} will go to ${displayName(confirmingRequest.owner, 'the owner')}.`
+            : ''
+        }
+        confirmText="Got it"
+        cancelText="Not yet"
+        onConfirm={handleGotItConfirm}
+        onCancel={() => setConfirmingRequest(null)}
+        isLoading={confirmLoading}
+        variant="default"
+      />
+
       {/* Approve Confirmation Modal */}
       <ConfirmationModal
         isOpen={showApproveConfirm}
         title="Approve Swap Request?"
-        message="Are you sure you want to approve this swap request?"
+        message="The buyer's credits stay on hold. You'll get them when they confirm they have the item."
         confirmText="Approve"
         cancelText="Cancel"
         onConfirm={handleApproveConfirm}
