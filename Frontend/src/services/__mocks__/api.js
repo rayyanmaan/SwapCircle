@@ -37,6 +37,12 @@ const itemAPI = {
 
 const itemsAPI = {
   getItems: jest.fn(async () => []),
+  getSwapRequests: jest.fn(async () => ({ as_owner: [], as_requester: [] })),
+  getSwapHistory: jest.fn(async () => []),
+  approveSwapRequest: jest.fn(async () => ({ status: 'approved' })),
+  rejectSwapRequest: jest.fn(async () => ({ status: 'rejected' })),
+  cancelSwapRequest: jest.fn(async () => ({ status: 'cancelled' })),
+  confirmSwap: jest.fn(async () => ({ status: 'completed', message: 'Swap complete.' })),
 }
 
 module.exports = {
