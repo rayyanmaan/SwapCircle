@@ -6,6 +6,7 @@ Routes match the frontend API expectations:
 - POST /swaps/items/{item_id}/requests/{request_id}/reject - Reject a swap request
 - POST /swaps/items/{item_id}/cancel - Cancel a swap request (requester cancels their own request)
 - POST /swaps/requests/{request_id}/confirm - Buyer confirms pickup ("Got it"); pays the owner
+- POST /swaps/requests/{request_id}/decline-at-pickup - Buyer turns the item down at pickup; refunds the buyer
 - GET /swaps/requests - Get swap requests for authenticated user
 - GET /swaps/history - Get swap history (ended swaps) for authenticated user
 
@@ -34,7 +35,11 @@ from utils.constants import (
     TRANSACTION_TYPE_CREDIT_ADD,
 )
 from config_defaults.credit_config import get_tier, UNLIMITED
-from models.swap_request_model import SwapRequestStatus
+from models.swap_request_model import (
+    DeclineAtPickupRequest,
+    DeclineReason,
+    SwapRequestStatus,
+)
 
 router = APIRouter(prefix="/swaps", tags=["swaps"])
 
@@ -48,6 +53,12 @@ def format_credits(amount) -> str:
     return str(int(value)) if value.is_integer() else f"{value:g}"
 
 
+def credits_phrase(amount) -> str:
+    """"1 credit" or "3 credits"."""
+    text = format_credits(amount)
+    return f"{text} credit" if text == "1" else f"{text} credits"
+
+
 def _public_user(user: Optional[dict]) -> Optional[dict]:
     """The small, public slice of a user that swap listings show."""
     if not user:
@@ -57,6 +68,15 @@ def _public_user(user: Optional[dict]) -> Optional[dict]:
         "username": user.get("username") or "Unknown",
         "full_name": user.get("full_name"),
     }
+
+
+# How each decline reason reads in a sentence ("Reason: wrong size.").
+DECLINE_REASON_TEXT = {
+    DeclineReason.DAMAGED.value: "stained or damaged",
+    DeclineReason.WRONG_SIZE.value: "wrong size",
+    DeclineReason.NOT_AS_PICTURED.value: "not as pictured",
+    DeclineReason.OTHER.value: "something else",
+}
 
 
 def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]:
@@ -608,6 +628,128 @@ async def confirm_swap(request_id: str, request: Request):
         "message": "Swap complete.",
         "request_id": request_id,
         "item_id": item_id,
+    }
+
+
+@router.post(
+    "/requests/{request_id}/decline-at-pickup", status_code=status.HTTP_200_OK
+)
+async def decline_at_pickup(
+    request_id: str, body: DeclineAtPickupRequest, request: Request
+):
+    """Buyer turns the item down at pickup ("Doesn't match").
+
+    Refunds the buyer the held credits, marks the request declined_at_pickup
+    with the reason, and puts the item back on the app. Uses the same guarded
+    update as confirm (approved -> declined_at_pickup), so a decline after
+    Got it, or a Got it after a decline, changes nothing.
+    """
+    user_id = auth_service.get_user_id_from_request(request)
+
+    swap_request = await swap_service.get_swap_request(request_id)
+    if not swap_request:
+        raise HTTPException(status_code=404, detail="swap request not found")
+
+    if swap_request.get("requester_id") != user_id:
+        raise HTTPException(
+            status_code=403, detail="Only the buyer can decline this swap"
+        )
+
+    if swap_request.get("status") != SwapRequestStatus.APPROVED.value:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Swap request is not approved (current status: {swap_request.get('status')})",
+        )
+
+    reason = body.reason.value
+    declined = await swap_service.transition_swap_request(
+        request_id,
+        SwapRequestStatus.APPROVED.value,
+        SwapRequestStatus.DECLINED_AT_PICKUP.value,
+        {
+            "declined_at": datetime.now().isoformat(),
+            "decline_reason": reason,
+            "decline_note": body.note,
+        },
+    )
+    if not declined:
+        # Another call (Got it, or a second tap) changed it first.
+        raise HTTPException(status_code=400, detail="Swap request is not approved")
+
+    item_id = swap_request.get("item_id")
+    it = await storage_service.get_item(item_id) if item_id else None
+    credits_required = swap_request.get("credits_required", 1.0)
+    item_title = (it or {}).get("title", "Unknown Item")
+
+    async def _reopen_request():
+        """Put the request back to approved so the buyer can try again."""
+        await swap_service.transition_swap_request(
+            request_id,
+            SwapRequestStatus.DECLINED_AT_PICKUP.value,
+            SwapRequestStatus.APPROVED.value,
+            {"declined_at": None, "decline_reason": None, "decline_note": None},
+        )
+
+    # The refund comes last, so a failure in an earlier step can be undone
+    # before any credits move, and the buyer can simply try again.
+    if it:
+        try:
+            await storage_service.upsert_item({**it, "status": "available"})
+        except Exception as exc:
+            await _reopen_request()
+            raise HTTPException(
+                status_code=500, detail="Could not decline the swap. Please try again."
+            ) from exc
+
+    try:
+        await credit_service.refund_credits(
+            user_id=user_id,
+            amount=credits_required,
+            transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+            description=f"Credits refunded for item declined at pickup: {item_title}",
+        )
+    except Exception as exc:
+        # Refund failed: take the item back off the app and reopen the request.
+        if it:
+            await storage_service.upsert_item({**it, "status": "pending"})
+        await _reopen_request()
+        raise HTTPException(
+            status_code=500, detail="Could not decline the swap. Please try again."
+        ) from exc
+
+    # The buyer is refunded; a failed notification must not report an error.
+    owner_id = _resolve_owner_id(swap_request, it)
+    if owner_id:
+        try:
+            buyer = await get_user_by_id(user_id)
+            buyer_name = (buyer or {}).get("username", "Someone")
+            await notification_service.create_notification(
+                user_id=owner_id,
+                event_type=SwapRequestStatus.DECLINED_AT_PICKUP.value,
+                request_id=request_id,
+                item_id=item_id,
+                message=(
+                    f"{buyer_name} declined {item_title} at pickup. "
+                    f"Reason: {DECLINE_REASON_TEXT[reason]}."
+                ),
+                metadata={
+                    "item_title": item_title,
+                    "other_user_id": user_id,
+                    "other_user_name": buyer_name,
+                    "status": SwapRequestStatus.DECLINED_AT_PICKUP.value,
+                    "decline_reason": reason,
+                    "decline_note": body.note,
+                },
+            )
+        except Exception as exc:
+            print(f"WARNING: swap {request_id} declined but owner notification failed: {exc}")
+
+    return {
+        "status": SwapRequestStatus.DECLINED_AT_PICKUP.value,
+        "message": f"Your {credits_phrase(credits_required)} {'is' if float(credits_required) == 1 else 'are'} back.",
+        "request_id": request_id,
+        "item_id": item_id,
+        "credits_refunded": credits_required,
     }
 
 
