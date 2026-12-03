@@ -547,6 +547,27 @@ async def confirm_swap(request_id: str, request: Request):
 
     credits_required = swap_request.get("credits_required", 1.0)
     item_title = (it or {}).get("title", "Unknown Item")
+
+    async def _reopen_request():
+        """Put the request back to approved so the buyer can tap Got it again."""
+        await swap_service.transition_swap_request(
+            request_id,
+            SwapRequestStatus.COMPLETED.value,
+            SwapRequestStatus.APPROVED.value,
+            {"completed_at": None},
+        )
+
+    # The owner is paid last, so a failure in any earlier step can be undone
+    # before any credits move, and the buyer can simply try again.
+    if it:
+        try:
+            await storage_service.upsert_item({**it, "status": "swapped"})
+        except Exception as exc:
+            await _reopen_request()
+            raise HTTPException(
+                status_code=500, detail="Could not complete the swap. Please try again."
+            ) from exc
+
     try:
         await credit_service.add_credits(
             user_id=owner_id,
@@ -555,35 +576,32 @@ async def confirm_swap(request_id: str, request: Request):
             description=f"Credits received from completed swap of item: {item_title}",
         )
     except Exception as exc:
-        # Payment failed: put the request back so the buyer can try again.
-        await swap_service.transition_swap_request(
-            request_id,
-            SwapRequestStatus.COMPLETED.value,
-            SwapRequestStatus.APPROVED.value,
-            {"completed_at": None},
-        )
+        # Payment failed: undo the item and the request so nothing is half done.
+        if it:
+            await storage_service.upsert_item({**it, "status": "pending"})
+        await _reopen_request()
         raise HTTPException(
             status_code=500, detail="Could not complete the swap. Please try again."
         ) from exc
 
-    if it:
-        it["status"] = "swapped"
-        await storage_service.upsert_item(it)
-
-    buyer = await get_user_by_id(user_id)
-    await notification_service.create_notification(
-        user_id=owner_id,
-        event_type="swap_completed",
-        request_id=request_id,
-        item_id=item_id,
-        message=f"You received {format_credits(credits_required)} credits for {item_title}.",
-        metadata={
-            "item_title": item_title,
-            "other_user_id": user_id,
-            "other_user_name": (buyer or {}).get("username", "Someone"),
-            "status": SwapRequestStatus.COMPLETED.value,
-        },
-    )
+    # The swap is done and paid; a failed notification must not report an error.
+    try:
+        buyer = await get_user_by_id(user_id)
+        await notification_service.create_notification(
+            user_id=owner_id,
+            event_type="swap_completed",
+            request_id=request_id,
+            item_id=item_id,
+            message=f"You received {format_credits(credits_required)} credits for {item_title}.",
+            metadata={
+                "item_title": item_title,
+                "other_user_id": user_id,
+                "other_user_name": (buyer or {}).get("username", "Someone"),
+                "status": SwapRequestStatus.COMPLETED.value,
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} completed but owner notification failed: {exc}")
 
     return {
         "status": SwapRequestStatus.COMPLETED.value,

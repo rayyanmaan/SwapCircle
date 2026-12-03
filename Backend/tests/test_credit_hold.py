@@ -137,6 +137,38 @@ def test_failed_payment_puts_request_back_to_approved(world):
     assert world.item_doc()["status"] == "pending"
 
 
+def test_item_write_failure_pays_nobody_and_can_be_retried(world):
+    """The owner is paid only after the item is marked swapped."""
+    request_id = _approved(world)
+    failing = AsyncMock(side_effect=RuntimeError("write failed"))
+    with patch("services.storage_service.upsert_item", failing):
+        res = world.confirm(request_id)
+
+    assert res.status_code == 500
+    assert world.payments_to("owner") == []
+    assert world.swap_doc(request_id)["status"] == "approved"
+    assert world.item_doc()["status"] == "pending"
+
+    retry = world.confirm(request_id)
+
+    assert retry.status_code == 200
+    assert world.payments_to("owner") == [("owner", 3.0, "swap_credit")]
+    assert world.item_doc()["status"] == "swapped"
+    assert world.swap_doc(request_id)["status"] == "completed"
+
+
+def test_failed_notification_still_completes_once(world):
+    request_id = _approved(world)
+    world.notify_mock.side_effect = RuntimeError("notifications down")
+
+    res = world.confirm(request_id)
+
+    assert res.status_code == 200
+    assert world.payments_to("owner") == [("owner", 3.0, "swap_credit")]
+    assert world.confirm(request_id).status_code == 400
+    assert len(world.payments_to("owner")) == 1
+
+
 # ---- reject / cancel stay single-refund ------------------------------------
 
 
