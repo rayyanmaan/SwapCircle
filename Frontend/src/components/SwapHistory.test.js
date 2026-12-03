@@ -55,4 +55,63 @@ describe('SwapHistory', () => {
     await waitFor(() => expect(screen.getByText('Received Item')).toBeInTheDocument())
     expect(screen.queryByText('Given Item')).not.toBeInTheDocument()
   })
+
+  test('a declined swap shows the reason to the owner', async () => {
+    const { itemsAPI } = require('@/services/api')
+    itemsAPI.getSwapHistory = jest.fn().mockResolvedValueOnce([
+      {
+        id: 's3',
+        status: 'declined_at_pickup',
+        decline_reason: 'wrong_size',
+        decline_note: 'Runs small',
+        owner_id: 'user_1',
+        requester_id: 'buyer_1',
+        requester: { id: 'buyer_1', username: 'alice', full_name: 'Alice' },
+        item: { id: '3', title: 'Olive jacket', images: [], owner_id: 'user_1' },
+        credits_required: 3,
+        created_at: new Date().toISOString(),
+        declined_at: new Date().toISOString(),
+      },
+    ])
+    localStorage.setItem('token', 'fake-token')
+    localStorage.setItem('user', JSON.stringify({ id: 'user_1' }))
+
+    renderWithProviders(<SwapHistory />)
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Alice declined this item at pickup. Reason: wrong size.')
+      ).toBeInTheDocument()
+    )
+    expect(screen.getByText('Note: Runs small')).toBeInTheDocument()
+    expect(screen.getByText('Declined at pickup')).toBeInTheDocument()
+    expect(screen.queryByText('Completed')).not.toBeInTheDocument()
+  })
+
+  test('a declined swap shows the buyer their own reason', async () => {
+    const { itemsAPI } = require('@/services/api')
+    itemsAPI.getSwapHistory = jest.fn().mockResolvedValueOnce([
+      {
+        id: 's4',
+        status: 'declined_at_pickup',
+        decline_reason: 'damaged',
+        owner_id: 'owner_1',
+        requester_id: 'user_1',
+        owner: { id: 'owner_1', username: 'bob' },
+        item: { id: '4', title: 'Denim skirt', images: [], owner_id: 'owner_1' },
+        credits_required: 2,
+        created_at: new Date().toISOString(),
+      },
+    ])
+    localStorage.setItem('token', 'fake-token')
+    localStorage.setItem('user', JSON.stringify({ id: 'user_1' }))
+
+    renderWithProviders(<SwapHistory />)
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('You declined this item at pickup. Reason: stained or damaged.')
+      ).toBeInTheDocument()
+    )
+  })
 })
