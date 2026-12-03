@@ -62,13 +62,15 @@ export default function SwapHistory() {
 
   // Classify swaps based on user's role
   // "Given Away" = user is the item owner (they posted the item that was swapped)
-  // "Received" = user is the requester (they requested the item and it was approved)
-  const givenSwaps = swapHistory.filter(s => s.item?.owner_id === user?.id);
+  // "Received" = user is the requester (they requested the item and confirmed pickup)
+  // owner_id comes from the swap itself, so it still works if the item was deleted.
+  const ownerIdOf = (s) => s.owner_id || s.item?.owner_id;
+  const givenSwaps = swapHistory.filter(s => ownerIdOf(s) === user?.id);
   const receivedSwaps = swapHistory.filter(s => s.requester_id === user?.id);
 
   const filteredSwaps = swapHistory.filter((s) => {
     if (activeTab === 'received') return s.requester_id === user?.id;
-    if (activeTab === 'given') return s.item?.owner_id === user?.id;
+    if (activeTab === 'given') return ownerIdOf(s) === user?.id;
     return true;
   });
 
@@ -107,10 +109,11 @@ export default function SwapHistory() {
       </div>
 
       {filteredSwaps.map((swap) => {
-        const itemImage = swap.item?.images?.[0] 
+        const itemImage = swap.item?.images?.[0]
           ? getImageUrl(swap.item.images[0])
           : '/api/placeholder/300';
-        
+        const isGiven = ownerIdOf(swap) === user?.id;
+
         return (
           <div
             key={swap.id}
@@ -139,8 +142,8 @@ export default function SwapHistory() {
                 
                 <div className="space-y-1 text-sm text-swapcircle-secondary mb-4">
                   <p>
-                    <strong>{swap.item?.owner_id === user?.id ? 'Swapped with' : 'Received from'}:</strong>{' '}
-                    {swap.item?.owner_id === user?.id ? (
+                    <strong>{isGiven ? 'Swapped with' : 'Received from'}:</strong>{' '}
+                    {isGiven ? (
                       // Given away - show the requester
                       swap.requester?.username ? (
                         <a
@@ -171,7 +174,7 @@ export default function SwapHistory() {
                   </p>
                   <p>
                     <strong>Date:</strong>{' '}
-                    {new Date(swap.updated_at || swap.created_at).toLocaleDateString()}
+                    {new Date(swap.completed_at || swap.updated_at || swap.created_at).toLocaleDateString()}
                   </p>
                 </div>
 

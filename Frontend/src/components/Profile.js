@@ -7,6 +7,7 @@ import ListingCard from './ListingCard';
 import SwapRequests from './SwapRequests';
 import SwapHistory from './SwapHistory';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatCredits } from '@/utils/credits';
 import { ratingAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { toListingCardData } from '@/utils/itemTransforms';
@@ -211,7 +212,12 @@ export default function Profile({ username: usernameProp }) {
                   totalRatings={ratingStats.total_ratings}
                 />
                 {isOwnProfile && (
-                  <span className="chip-credit">{user.credits} CR</span>
+                  <span className="chip-credit" data-testid="profile-credit-balance">
+                    {formatCredits(user.credits)} credits
+                    {Number(authUser?.held_credits) > 0 && (
+                      <>, {formatCredits(authUser.held_credits)} on hold</>
+                    )}
+                  </span>
                 )}
               </div>
               {user.location && (

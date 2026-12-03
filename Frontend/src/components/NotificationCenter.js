@@ -22,6 +22,10 @@ export default function NotificationCenter() {
       case 'new_request':
         return 'swap-requests';
       case 'approved':
+        // Credit hold: an approved swap waits for the buyer's Got it on the
+        // Swap requests tab; it only reaches History once completed.
+        return 'swap-requests';
+      case 'swap_completed':
         return 'history';
       case 'rejected':
         return 'swap-requests';
