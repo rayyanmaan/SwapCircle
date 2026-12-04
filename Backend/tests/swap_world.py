@@ -22,6 +22,7 @@ class SwapWorld:
         self.db = FakeDB()
         self.balances = {"owner": 10.0, "buyer": 10.0, "third": 10.0}
         self.ledger = []  # (user_id, amount, transaction_type)
+        self.references = set()  # reference_id of each credit write that had one
         self.users = {
             uid: {
                 "id": uid,
@@ -64,13 +65,22 @@ class SwapWorld:
     async def _get_user(self, user_id):
         return self._user(user_id)
 
-    async def _add(self, user_id, amount, transaction_type="credit_add", description=None):
+    async def _add(
+        self, user_id, amount, transaction_type="credit_add", description=None, reference_id=None
+    ):
         self.balances[user_id] += amount
         self.ledger.append((user_id, amount, transaction_type))
+        if reference_id:
+            self.references.add(reference_id)
         return self.balances[user_id]
 
-    async def _refund(self, user_id, amount, description=None, transaction_type="credit_add"):
-        return await self._add(user_id, amount, transaction_type, description)
+    async def _refund(
+        self, user_id, amount, description=None, transaction_type="credit_add", reference_id=None
+    ):
+        return await self._add(user_id, amount, transaction_type, description, reference_id)
+
+    async def _has_reference(self, reference_id):
+        return reference_id in self.references
 
     async def _deduct(self, user_id, amount, transaction_type="credit_deduct", description=None):
         if self.balances[user_id] < amount:
@@ -109,6 +119,12 @@ class SwapWorld:
         self._stack.enter_context(patch("services.credit_service.refund_credits", self.refund_mock))
         self._stack.enter_context(
             patch("services.credit_service.deduct_credits", AsyncMock(side_effect=self._deduct))
+        )
+        self._stack.enter_context(
+            patch(
+                "services.credit_service.has_transaction_with_reference",
+                AsyncMock(side_effect=self._has_reference),
+            )
         )
         self._stack.enter_context(
             patch("services.notification_service.create_notification", self.notify_mock)

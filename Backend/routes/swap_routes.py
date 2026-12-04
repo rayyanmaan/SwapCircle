@@ -15,7 +15,7 @@ they confirm they have the item. Approving no longer pays the owner; the
 owner is paid by the confirm endpoint.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -77,6 +77,16 @@ DECLINE_REASON_TEXT = {
     DeclineReason.NOT_AS_PICTURED.value: "not as pictured",
     DeclineReason.OTHER.value: "something else",
 }
+
+
+# How long a refund claim on a declined swap holds before another call may
+# take it over (covers a server that stopped part way through a refund).
+DECLINE_REFUND_CLAIM_SECONDS = 120
+
+
+def _decline_refund_reference(request_id: str) -> str:
+    """Ties the decline refund to the swap, so it can only be made once."""
+    return f"decline_at_pickup_refund:{request_id}"
 
 
 def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]:
@@ -639,10 +649,17 @@ async def decline_at_pickup(
 ):
     """Buyer turns the item down at pickup ("Doesn't match").
 
-    Refunds the buyer the held credits, marks the request declined_at_pickup
-    with the reason, and puts the item back on the app. Uses the same guarded
-    update as confirm (approved -> declined_at_pickup), so a decline after
-    Got it, or a Got it after a decline, changes nothing.
+    Marks the request declined_at_pickup with the reason, refunds the buyer the
+    held credits, then puts the item back on the app and tells the owner.
+
+    - The decline itself is the same guarded update as confirm
+      (approved -> declined_at_pickup), so only one of Got it and Doesn't match
+      can ever happen.
+    - The item stays reserved until the refund has gone through, so nobody
+      else can request it while the decline is being settled.
+    - If a step after the decline fails, the decline stays saved and calling
+      this endpoint again finishes it. The refund is tied to this swap and
+      claimed on the swap first, so a retry or a second tap never refunds twice.
     """
     user_id = auth_service.get_user_id_from_request(request)
 
@@ -655,97 +672,146 @@ async def decline_at_pickup(
             status_code=403, detail="Only the buyer can decline this swap"
         )
 
-    if swap_request.get("status") != SwapRequestStatus.APPROVED.value:
+    current_status = swap_request.get("status")
+    # A decline that was saved but not finished (refund or relist failed)
+    resuming = (
+        current_status == SwapRequestStatus.DECLINED_AT_PICKUP.value
+        and swap_request.get("decline_settled") is False
+    )
+    if current_status != SwapRequestStatus.APPROVED.value and not resuming:
         raise HTTPException(
             status_code=400,
-            detail=f"Swap request is not approved (current status: {swap_request.get('status')})",
+            detail=f"Swap request is not approved (current status: {current_status})",
         )
 
-    reason = body.reason.value
-    declined = await swap_service.transition_swap_request(
-        request_id,
-        SwapRequestStatus.APPROVED.value,
-        SwapRequestStatus.DECLINED_AT_PICKUP.value,
-        {
-            "declined_at": datetime.now().isoformat(),
-            "decline_reason": reason,
-            "decline_note": body.note,
-        },
-    )
-    if not declined:
-        # Another call (Got it, or a second tap) changed it first.
-        raise HTTPException(status_code=400, detail="Swap request is not approved")
-
+    # Read everything needed before changing anything.
     item_id = swap_request.get("item_id")
-    it = await storage_service.get_item(item_id) if item_id else None
-    credits_required = swap_request.get("credits_required", 1.0)
-    item_title = (it or {}).get("title", "Unknown Item")
-
-    async def _reopen_request():
-        """Put the request back to approved so the buyer can try again."""
-        await swap_service.transition_swap_request(
-            request_id,
-            SwapRequestStatus.DECLINED_AT_PICKUP.value,
-            SwapRequestStatus.APPROVED.value,
-            {"declined_at": None, "decline_reason": None, "decline_note": None},
-        )
-
-    # The refund comes last, so a failure in an earlier step can be undone
-    # before any credits move, and the buyer can simply try again.
-    if it:
-        try:
-            await storage_service.upsert_item({**it, "status": "available"})
-        except Exception as exc:
-            await _reopen_request()
-            raise HTTPException(
-                status_code=500, detail="Could not decline the swap. Please try again."
-            ) from exc
-
     try:
-        await credit_service.refund_credits(
-            user_id=user_id,
-            amount=credits_required,
-            transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
-            description=f"Credits refunded for item declined at pickup: {item_title}",
-        )
+        it = await storage_service.get_item(item_id) if item_id else None
     except Exception as exc:
-        # Refund failed: take the item back off the app and reopen the request.
-        if it:
-            await storage_service.upsert_item({**it, "status": "pending"})
-        await _reopen_request()
         raise HTTPException(
             status_code=500, detail="Could not decline the swap. Please try again."
         ) from exc
 
-    # The buyer is refunded; a failed notification must not report an error.
+    if not resuming:
+        declined = await swap_service.transition_swap_request(
+            request_id,
+            SwapRequestStatus.APPROVED.value,
+            SwapRequestStatus.DECLINED_AT_PICKUP.value,
+            {
+                "declined_at": datetime.now().isoformat(),
+                "decline_reason": body.reason.value,
+                "decline_note": body.note,
+                "decline_settled": False,
+            },
+        )
+        if not declined:
+            # Another call (Got it, or a second tap) changed it first.
+            raise HTTPException(status_code=400, detail="Swap request is not approved")
+        swap_request = declined
+
+    declined_status = SwapRequestStatus.DECLINED_AT_PICKUP.value
+    credits_required = swap_request.get("credits_required", 1.0)
+    item_title = (it or {}).get("title", "Unknown Item")
+    reason = swap_request.get("decline_reason")
+
+    # 1. Refund the buyer, once for this swap. The item is still reserved.
+    if not swap_request.get("refunded_at"):
+        now = datetime.now()
+        stale_claim = (
+            now - timedelta(seconds=DECLINE_REFUND_CLAIM_SECONDS)
+        ).isoformat()
+        claimed = await swap_service.update_swap_request_where(
+            request_id,
+            {
+                "status": declined_status,
+                "decline_settled": False,
+                "refunded_at": {"$exists": False},
+                "$or": [
+                    {"refund_claimed_at": {"$exists": False}},
+                    {"refund_claimed_at": {"$lt": stale_claim}},
+                ],
+            },
+            {"refund_claimed_at": now.isoformat()},
+        )
+        if not claimed:
+            raise HTTPException(
+                status_code=409,
+                detail="This decline is already being processed. Please try again in a moment.",
+            )
+
+        reference_id = _decline_refund_reference(request_id)
+        try:
+            # A refund that was written but reported an error is not repeated.
+            if not await credit_service.has_transaction_with_reference(reference_id):
+                await credit_service.refund_credits(
+                    user_id=user_id,
+                    amount=credits_required,
+                    transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+                    description=f"Credits refunded for item declined at pickup: {item_title}",
+                    reference_id=reference_id,
+                )
+        except Exception as exc:
+            await swap_service.update_swap_request_where(
+                request_id, {"status": declined_status}, unset_fields=["refund_claimed_at"]
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Your decline is saved, but the refund didn't go through. Please try again.",
+            ) from exc
+
+        await swap_service.update_swap_request_where(
+            request_id,
+            {"status": declined_status},
+            {"refunded_at": datetime.now().isoformat()},
+            ["refund_claimed_at"],
+        )
+
+    # 2. Put the item back on the app, now that the buyer has their credits.
+    #    Guarded on the item still being reserved, so it is safe to repeat.
+    try:
+        if item_id and it:
+            await storage_service.set_item_status_if(item_id, "pending", "available")
+        settled = await swap_service.update_swap_request_where(
+            request_id,
+            {"status": declined_status, "decline_settled": False},
+            {"decline_settled": True, "relisted_at": datetime.now().isoformat()},
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Your credits are back, but the item couldn't be put back on the app. Please try again.",
+        ) from exc
+
+    # 3. Tell the owner, once: only the call that settled the decline does.
     owner_id = _resolve_owner_id(swap_request, it)
-    if owner_id:
+    if settled and owner_id:
         try:
             buyer = await get_user_by_id(user_id)
             buyer_name = (buyer or {}).get("username", "Someone")
             await notification_service.create_notification(
                 user_id=owner_id,
-                event_type=SwapRequestStatus.DECLINED_AT_PICKUP.value,
+                event_type=declined_status,
                 request_id=request_id,
                 item_id=item_id,
                 message=(
                     f"{buyer_name} declined {item_title} at pickup. "
-                    f"Reason: {DECLINE_REASON_TEXT[reason]}."
+                    f"Reason: {DECLINE_REASON_TEXT.get(reason, 'not given')}."
                 ),
                 metadata={
                     "item_title": item_title,
                     "other_user_id": user_id,
                     "other_user_name": buyer_name,
-                    "status": SwapRequestStatus.DECLINED_AT_PICKUP.value,
+                    "status": declined_status,
                     "decline_reason": reason,
-                    "decline_note": body.note,
+                    "decline_note": swap_request.get("decline_note"),
                 },
             )
         except Exception as exc:
             print(f"WARNING: swap {request_id} declined but owner notification failed: {exc}")
 
     return {
-        "status": SwapRequestStatus.DECLINED_AT_PICKUP.value,
+        "status": declined_status,
         "message": f"Your {credits_phrase(credits_required)} {'is' if float(credits_required) == 1 else 'are'} back.",
         "request_id": request_id,
         "item_id": item_id,

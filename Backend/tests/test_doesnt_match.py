@@ -262,37 +262,175 @@ def test_history_shows_the_decline_to_both_people(world):
     assert world.call("GET", "/swaps/history", "third").json() == []
 
 
-# ---- failures leave nothing half done ------------------------------------------
+# ---- failures: the item stays reserved until the decline settles ----------------
 
 
-def test_failed_refund_reopens_the_swap(world):
-    request_id = _approved(world)
-    world.refund_mock.side_effect = RuntimeError("ledger down")
-
-    res = world.decline(request_id)
-
-    assert res.status_code == 500
-    assert world.balances["buyer"] == 7.0
-    doc = world.swap_doc(request_id)
-    assert doc["status"] == "approved"
-    assert doc["decline_reason"] is None
-    assert world.item_doc()["status"] == "pending"
-
-    world.refund_mock.side_effect = world._refund
-    assert world.decline(request_id).status_code == 200
-    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+def _third_request(world):
+    return world.call("POST", f"/swaps/items/{world.item_id}/request", "third")
 
 
-def test_failed_item_update_refunds_nobody(world):
+def test_item_lookup_failure_changes_nothing_and_retry_works(world):
     from services import storage_service
 
     request_id = _approved(world)
     with patch.object(
-        storage_service, "upsert_item", AsyncMock(side_effect=RuntimeError("db down"))
+        storage_service, "get_item", AsyncMock(side_effect=RuntimeError("read failed"))
     ):
         res = world.decline(request_id)
 
     assert res.status_code == 500
-    assert world.refunds_to("buyer") == []
     assert world.swap_doc(request_id)["status"] == "approved"
+    assert world.refunds_to("buyer") == []
+
     assert world.decline(request_id).status_code == 200
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+
+
+def test_failed_refund_keeps_the_item_reserved_and_retry_finishes(world):
+    request_id = _approved(world)
+    world.refund_mock.side_effect = RuntimeError("ledger down")
+
+    res = world.decline(request_id, "wrong_size", note="Runs small")
+
+    assert res.status_code == 500
+    doc = world.swap_doc(request_id)
+    assert doc["status"] == "declined_at_pickup"
+    assert doc["decline_settled"] is False
+    assert world.balances["buyer"] == 7.0
+    assert world.item_doc()["status"] == "pending"
+    assert _third_request(world).status_code == 400  # still reserved
+    assert world.call("GET", "/auth/me", "buyer").json()["held_credits"] == 3.0
+    assert world.confirm(request_id).status_code == 400  # no Got it after a decline
+
+    world.refund_mock.side_effect = world._refund
+    retry = world.decline(request_id, "damaged")  # a retry keeps the first reason
+
+    assert retry.status_code == 200, retry.text
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+    doc = world.swap_doc(request_id)
+    assert doc["decline_settled"] is True
+    assert doc["decline_reason"] == "wrong_size"
+    assert doc["decline_note"] == "Runs small"
+    assert world.item_doc()["status"] == "available"
+    assert world.payments_to("owner") == []
+
+
+def test_another_buyer_cannot_take_the_item_while_the_refund_runs(world):
+    """Another request arrives mid-refund, then the refund fails."""
+    request_id = _approved(world)
+    seen = {}
+
+    async def refund_then_fail(*args, **kwargs):
+        seen["third"] = _third_request(world).status_code
+        raise RuntimeError("ledger down")
+
+    world.refund_mock.side_effect = refund_then_fail
+
+    assert world.decline(request_id).status_code == 500
+
+    assert seen["third"] == 400
+    active = [
+        d for d in world.db["swap_requests"].docs if d["status"] in ("pending", "approved")
+    ]
+    assert active == []
+    assert world.balances["third"] == 10.0
+    assert world.item_doc()["status"] == "pending"
+
+    world.refund_mock.side_effect = world._refund
+    assert world.decline(request_id).status_code == 200
+    assert world.item_doc()["status"] == "available"
+    assert _third_request(world).status_code == 200
+
+
+def test_refund_that_landed_but_errored_is_not_repeated(world):
+    request_id = _approved(world)
+
+    async def refund_then_error(*args, **kwargs):
+        await world._refund(*args, **kwargs)
+        raise RuntimeError("timed out after writing")
+
+    world.refund_mock.side_effect = refund_then_error
+    assert world.decline(request_id).status_code == 500
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+
+    world.refund_mock.side_effect = world._refund
+    assert world.decline(request_id).status_code == 200
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+    assert world.balances["buyer"] == 10.0
+
+
+def test_failed_relist_after_refund_retries_the_relist_only(world):
+    from services import storage_service
+
+    request_id = _approved(world)
+    with patch.object(
+        storage_service,
+        "set_item_status_if",
+        AsyncMock(side_effect=RuntimeError("db down")),
+    ):
+        res = world.decline(request_id)
+
+    assert res.status_code == 500
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+    assert world.item_doc()["status"] == "pending"
+    assert world.swap_doc(request_id)["decline_settled"] is False
+    assert world.call("GET", "/auth/me", "buyer").json()["held_credits"] == 0
+
+    assert world.decline(request_id).status_code == 200
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+    assert world.item_doc()["status"] == "available"
+    assert world.swap_doc(request_id)["decline_settled"] is True
+
+
+def test_a_decline_in_progress_cannot_be_settled_twice_at_once(world):
+    from datetime import datetime
+
+    request_id = _approved(world)
+    world.refund_mock.side_effect = RuntimeError("ledger down")
+    world.decline(request_id)
+    world.refund_mock.side_effect = world._refund
+
+    # Another call is mid-refund right now
+    world.swap_doc(request_id)["refund_claimed_at"] = datetime.now().isoformat()
+    res = world.decline(request_id)
+
+    assert res.status_code == 409
+    assert world.refunds_to("buyer") == []
+
+
+def test_a_stale_refund_claim_is_taken_over(world):
+    request_id = _approved(world)
+    world.refund_mock.side_effect = RuntimeError("ledger down")
+    world.decline(request_id)
+    world.refund_mock.side_effect = world._refund
+
+    world.swap_doc(request_id)["refund_claimed_at"] = "2026-01-01T00:00:00"
+    assert world.decline(request_id).status_code == 200
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+
+
+def test_a_settled_decline_cannot_be_retried(world):
+    request_id = _approved(world)
+    assert world.decline(request_id).status_code == 200
+    assert world.decline(request_id).status_code == 400
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+
+
+def test_older_declines_without_the_settled_flag_are_left_alone(world):
+    request_id = _approved(world)
+    doc = world.swap_doc(request_id)
+    doc.update(status="declined_at_pickup", decline_reason="damaged")
+
+    assert world.decline(request_id).status_code == 400
+    assert world.refunds_to("buyer") == []
+
+
+def test_owner_is_notified_once_across_retries(world):
+    request_id = _approved(world)
+    world.notify_mock.reset_mock()
+    world.refund_mock.side_effect = RuntimeError("ledger down")
+    world.decline(request_id)
+    world.refund_mock.side_effect = world._refund
+    world.decline(request_id)
+
+    world.notify_mock.assert_awaited_once()
