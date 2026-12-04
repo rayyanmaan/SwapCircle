@@ -69,6 +69,9 @@ export default function SwapRequests() {
   const [decliningRequest, setDecliningRequest] = useState(null);
   const [declineLoading, setDeclineLoading] = useState(false);
   const [declineError, setDeclineError] = useState(null);
+  // Finishing a decline whose refund or relisting didn't go through
+  const [retryingDeclineId, setRetryingDeclineId] = useState(null);
+  const [retryDeclineError, setRetryDeclineError] = useState(null);
 
   const reloadRequests = async () => {
     const data = await itemsAPI.getSwapRequests();
@@ -237,6 +240,32 @@ export default function SwapRequests() {
       setDeclineError(err.message || 'Could not decline the swap. Please try again.');
     } finally {
       setDeclineLoading(false);
+    }
+  };
+
+  const handleDeclineRetry = async (request) => {
+    setRetryingDeclineId(request.id);
+    setRetryDeclineError(null);
+    try {
+      // The server keeps the reason given the first time
+      const result = await itemsAPI.declineAtPickup(
+        request.id,
+        request.decline_reason,
+        request.decline_note
+      );
+      setNotice(result?.message || 'Your credits are back.');
+      await reloadRequests();
+      if (refreshUser) {
+        await refreshUser();
+      }
+    } catch (err) {
+      console.error('Error finishing decline:', err);
+      setRetryDeclineError({
+        id: request.id,
+        message: err.message || 'Could not finish the decline. Please try again.',
+      });
+    } finally {
+      setRetryingDeclineId(null);
     }
   };
 
@@ -467,7 +496,19 @@ export default function SwapRequests() {
                             <Check className="w-4 h-4" /> Swap complete.
                           </p>
                         )}
-                        {request.status === 'declined_at_pickup' && (
+                        {request.status === 'declined_at_pickup' &&
+                          request.decline_settled === false && (
+                            <p className="text-ink mt-2">
+                              You declined this item at pickup.{' '}
+                              {request.refunded_at
+                                ? `Your ${creditsPhrase(request.credits_required)} ${
+                                    Number(request.credits_required) === 1 ? 'is' : 'are'
+                                  } back, but the item isn't back on the app yet.`
+                                : "Your refund hasn't gone through yet."}
+                            </p>
+                          )}
+                        {request.status === 'declined_at_pickup' &&
+                          request.decline_settled !== false && (
                           <p className="text-ink mt-2">
                             You declined this item at pickup. Reason:{' '}
                             {declineReasonText(request.decline_reason)}. Your{' '}
@@ -501,6 +542,28 @@ export default function SwapRequests() {
                           </button>
                         </div>
                       )}
+
+                      {/* Finish a decline that didn't complete */}
+                      {request.status === 'declined_at_pickup' &&
+                        request.decline_settled === false && (
+                          <div className="mt-4">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeclineRetry(request);
+                              }}
+                              disabled={retryingDeclineId === request.id}
+                              className="btn-primary px-6 py-2 disabled:opacity-50"
+                            >
+                              {retryingDeclineId === request.id ? 'Processing...' : 'Try again'}
+                            </button>
+                            {retryDeclineError?.id === request.id && (
+                              <p role="alert" className="mt-2 text-sm text-err">
+                                {retryDeclineError.message}
+                              </p>
+                            )}
+                          </div>
+                        )}
 
                       {/* Got it - buyer confirms they have the item */}
                       {request.status === 'approved' && (

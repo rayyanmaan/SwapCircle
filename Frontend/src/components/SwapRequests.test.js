@@ -267,3 +267,84 @@ describe("SwapRequests doesn't match at pickup", () => {
     ).toBeInTheDocument()
   })
 })
+
+describe('SwapRequests finishing a decline', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  const unfinished = (overrides = {}) =>
+    request({
+      owner,
+      status: 'declined_at_pickup',
+      decline_reason: 'wrong_size',
+      decline_note: 'Runs small',
+      decline_settled: false,
+      ...overrides,
+    })
+
+  test('a decline whose refund did not go through says so and offers Try again', async () => {
+    await renderWith({ as_owner: [], as_requester: [unfinished()] })
+
+    expect(
+      screen.getByText("You declined this item at pickup. Your refund hasn't gone through yet.")
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/were refunded/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Got it' })).not.toBeInTheDocument()
+  })
+
+  test('a refunded decline waiting on the item says the credits are back', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [unfinished({ refunded_at: new Date().toISOString() })],
+    })
+    expect(
+      screen.getByText(
+        "You declined this item at pickup. Your 3 credits are back, but the item isn't back on the app yet."
+      )
+    ).toBeInTheDocument()
+  })
+
+  test('Try again finishes the decline with the first reason', async () => {
+    const itemsAPI = await renderWith({ as_owner: [], as_requester: [unfinished()] })
+    itemsAPI.getSwapRequests.mockResolvedValue({
+      as_owner: [],
+      as_requester: [unfinished({ decline_settled: true })],
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() =>
+      expect(itemsAPI.declineAtPickup).toHaveBeenCalledWith('req_1', 'wrong_size', 'Runs small')
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Your 3 credits are back.')
+    )
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+
+  test('a failed Try again shows the error and keeps the button', async () => {
+    const itemsAPI = await renderWith({ as_owner: [], as_requester: [unfinished()] })
+    itemsAPI.declineAtPickup.mockRejectedValueOnce(
+      new Error("Your decline is saved, but the refund didn't go through. Please try again.")
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent("the refund didn't go through")
+    )
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+  })
+
+  test('older declines without the settled flag read as refunded', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [unfinished({ decline_settled: undefined })],
+    })
+    expect(screen.getByText(/Your 3 credits were refunded\./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+})
