@@ -45,3 +45,48 @@ describe('Header', () => {
     expect(pushMock).toHaveBeenCalledWith('/')
   })
 })
+
+describe('Header messages link', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  test('signed-in users get a Messages link', async () => {
+    localStorage.setItem('token', 'fake-token')
+    localStorage.setItem('user', JSON.stringify({ id: 'user_1', username: 'tester', credits: 5 }))
+    renderWithProviders(<Header />)
+    const link = await screen.findByRole('link', { name: /^Messages/ })
+    expect(link).toHaveAttribute('href', '/messages')
+  })
+
+  test('signed-out visitors do not see Messages', async () => {
+    renderWithProviders(<Header />)
+    await waitFor(() => expect(screen.getByText('Log In')).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: /^Messages/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('Header unread messages count', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  test('shows how many conversations are unread', async () => {
+    const { NotificationProvider } = require('@/contexts/NotificationContext')
+    const { conversationsAPI } = require('@/services/api')
+    conversationsAPI.getUnreadCount.mockResolvedValue({ count: 3 })
+    localStorage.setItem('token', 'fake-token')
+    localStorage.setItem('user', JSON.stringify({ id: 'user_1', username: 'tester', credits: 5 }))
+
+    renderWithProviders(
+      <NotificationProvider>
+        <Header />
+      </NotificationProvider>
+    )
+
+    const link = await screen.findByRole('link', { name: 'Messages (3 unread)' })
+    expect(link).toHaveTextContent('3')
+  })
+})
