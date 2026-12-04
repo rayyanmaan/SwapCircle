@@ -114,6 +114,7 @@ class SwapWorld:
             "services.storage_service.get_db": lambda: db,
             "services.storage_service._get_db_optional": lambda: db,
             "database.connection.get_db": lambda: db,
+            "services.conversation_service.get_db": lambda: db,
             "services.auth_service.get_user_id_from_request": self._auth,
         }
         for target, fn in targets.items():
@@ -121,6 +122,7 @@ class SwapWorld:
         for target in (
             "routes.swap_routes.get_user_by_id",
             "routes.item_routes.get_user_by_id",
+            "routes.conversation_routes.get_user_by_id",
             "services.user_service.get_user_by_id",
         ):
             self._stack.enter_context(patch(target, side_effect=self._get_user))
