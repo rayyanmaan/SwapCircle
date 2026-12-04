@@ -104,6 +104,23 @@ async def reserve_item_for_request(item_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+async def set_item_status_if(item_id: str, from_status: str, to_status: str) -> bool:
+    """Change an item's status only if it is still from_status (one guarded write).
+
+    Returns True if the item was changed.
+    """
+    db = get_db()
+    items_collection = db["items"]
+    try:
+        id_filter = {"_id": ObjectId(item_id)}
+    except Exception:
+        id_filter = {"id": item_id}
+    result = await items_collection.update_one(
+        {**id_filter, "status": from_status}, {"$set": {"status": to_status}}
+    )
+    return result.modified_count > 0
+
+
 async def upsert_item(item: Dict[str, Any]) -> Dict[str, Any]:
     """Insert or update an item."""
     db = get_db()

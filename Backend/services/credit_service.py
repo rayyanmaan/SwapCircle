@@ -57,6 +57,7 @@ async def _record_transaction(
     transaction_type: str,
     description: str = "",
     session: Optional[AsyncIOMotorClientSession] = None,
+    reference_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record a transaction in the transaction history.
 
@@ -80,6 +81,9 @@ async def _record_transaction(
         "description": description,
         "created_at": datetime.now().isoformat(),
     }
+    if reference_id:
+        # Ties the transaction to what caused it, so a retry can tell it already happened
+        transaction["reference_id"] = reference_id
 
     if session:
         result = await transactions_collection.insert_one(transaction, session=session)
@@ -95,6 +99,7 @@ async def refund_credits(
     amount: float,
     description: str = None,
     transaction_type: str = TRANSACTION_TYPE_CREDIT_ADD,
+    reference_id: Optional[str] = None,
 ) -> float:
     """Alias for add_credits used by tests and callers expecting a refund helper.
 
@@ -107,7 +112,15 @@ async def refund_credits(
         amount=amount,
         transaction_type=transaction_type,
         description=description,
+        reference_id=reference_id,
     )
+
+
+async def has_transaction_with_reference(reference_id: str) -> bool:
+    """Whether a credit transaction with this reference_id has been recorded."""
+    db = get_db()
+    found = await db["transactions"].find_one({"reference_id": reference_id})
+    return found is not None
 
 
 async def get_user_balance(user_id: str) -> float:
@@ -179,6 +192,7 @@ async def add_credits(
     amount: float,
     transaction_type: str = TRANSACTION_TYPE_CREDIT_ADD,
     description: str = None,
+    reference_id: Optional[str] = None,
 ) -> float:
     """Add credits to user account and return new balance.
 
@@ -236,6 +250,7 @@ async def add_credits(
                         transaction_type=transaction_type,
                         description=description,
                         session=session,
+                        reference_id=reference_id,
                     )
 
                     # Update user's credits field directly (for performance - O(1) instead of O(n))
@@ -283,6 +298,7 @@ async def add_credits(
             transaction_type=transaction_type,
             description=description,
             session=None,  # No session for standalone
+            reference_id=reference_id,
         )
 
         # Update user's credits field directly
