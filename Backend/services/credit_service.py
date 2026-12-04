@@ -17,6 +17,7 @@ meaningful comments, and consistent error messages.
 
 from typing import List, Dict, Any, Optional
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from datetime import datetime
 from motor.motor_asyncio import AsyncIOMotorClientSession
 
@@ -94,6 +95,69 @@ async def _record_transaction(
     return _convert_id(transaction)
 
 
+def _user_filter(user_id: str) -> Dict[str, Any]:
+    try:
+        return {"_id": ObjectId(user_id)}
+    except Exception:
+        return {"id": user_id}
+
+
+async def ensure_credit_indexes() -> None:
+    """Create indexes on the transactions collection (idempotent)."""
+    try:
+        await get_db()["transactions"].create_index(
+            "reference_id",
+            unique=True,
+            partialFilterExpression={"reference_id": {"$type": "string"}},
+        )
+    except Exception as exc:
+        print(f"[credit_service] ensure_credit_indexes failed (non-fatal): {exc}")
+
+
+async def add_credits_once(
+    user_id: str,
+    amount: float,
+    reference_id: str,
+    transaction_type: str = TRANSACTION_TYPE_CREDIT_ADD,
+    description: Optional[str] = None,
+) -> float:
+    """Add credits for something that must only ever pay out once.
+
+    The balance and the reference go into the user document in one atomic
+    write, so the reference being there means the credits were added. The
+    ledger entry is written after; if that fails, calling again writes the
+    missing ledger entry without adding the credits a second time.
+
+    Safe to call any number of times with the same reference_id. Returns the
+    user's balance.
+    """
+    db = get_db()
+    users = db["users"]
+    id_filter = _user_filter(user_id)
+
+    result = await users.update_one(
+        {**id_filter, "applied_credit_refs": {"$ne": reference_id}},
+        {"$inc": {"credits": amount}, "$push": {"applied_credit_refs": reference_id}},
+    )
+    if result.matched_count == 0 and not await users.find_one(id_filter):
+        raise ValueError(f"User {user_id} not found")
+
+    if not await has_transaction_with_reference(reference_id):
+        try:
+            await _record_transaction(
+                user_id=user_id,
+                amount=amount,
+                transaction_type=transaction_type,
+                description=description or f"Added {amount} credits to account",
+                reference_id=reference_id,
+            )
+        except DuplicateKeyError:
+            pass  # another call recorded it at the same moment
+
+    user = await users.find_one(id_filter)
+    return float((user or {}).get("credits", 0.0))
+
+
 async def refund_credits(
     user_id: str,
     amount: float,
@@ -105,8 +169,17 @@ async def refund_credits(
 
     This keeps backwards compatibility with existing tests that patch
     credit_service.refund_credits while still using the add_credits implementation
-    under the hood.
+    under the hood. With a reference_id the refund is made at most once
+    (see add_credits_once).
     """
+    if reference_id:
+        return await add_credits_once(
+            user_id=user_id,
+            amount=amount,
+            reference_id=reference_id,
+            transaction_type=transaction_type,
+            description=description,
+        )
     return await add_credits(
         user_id=user_id,
         amount=amount,
@@ -216,6 +289,16 @@ async def add_credits(
     """
     from services.user_service import get_user_by_id, update_user
     from motor.motor_asyncio import AsyncIOMotorClient
+
+    if reference_id:
+        # Tied to something that must only pay out once (see add_credits_once).
+        return await add_credits_once(
+            user_id=user_id,
+            amount=amount,
+            reference_id=reference_id,
+            transaction_type=transaction_type,
+            description=description,
+        )
 
     # Use default description if not provided
     if description is None:

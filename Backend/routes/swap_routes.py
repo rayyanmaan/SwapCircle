@@ -18,6 +18,7 @@ owner is paid by the confirm endpoint.
 from datetime import datetime, timedelta
 from typing import Optional
 
+from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Request, status
 import re
 
@@ -173,8 +174,12 @@ async def request_swap(item_id: str, request: Request):
                 ),
             )
 
-    # Atomically reserve the item to prevent race conditions
-    reserved_item = await storage_service.reserve_item_for_request(item_id)
+    # Atomically reserve the item to prevent race conditions. The request's id
+    # is chosen now so the reservation records which request holds it.
+    new_request_id = str(ObjectId())
+    reserved_item = await storage_service.reserve_item_for_request(
+        item_id, new_request_id
+    )
     if not reserved_item:
         # Should not happen if we already checked status, but handle it
         raise HTTPException(
@@ -210,6 +215,7 @@ async def request_swap(item_id: str, request: Request):
             requester_id=user_id,
             credits_required=credits_required,
             owner_id=item_owner_id,
+            request_id=new_request_id,
         )
     except Exception:
         try:
@@ -742,15 +748,15 @@ async def decline_at_pickup(
 
         reference_id = _decline_refund_reference(request_id)
         try:
-            # A refund that was written but reported an error is not repeated.
-            if not await credit_service.has_transaction_with_reference(reference_id):
-                await credit_service.refund_credits(
-                    user_id=user_id,
-                    amount=credits_required,
-                    transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
-                    description=f"Credits refunded for item declined at pickup: {item_title}",
-                    reference_id=reference_id,
-                )
+            # Tied to this swap, so a refund that was made but reported an
+            # error is never made twice; a retry only finishes what's missing.
+            await credit_service.refund_credits(
+                user_id=user_id,
+                amount=credits_required,
+                transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+                description=f"Credits refunded for item declined at pickup: {item_title}",
+                reference_id=reference_id,
+            )
         except Exception as exc:
             await swap_service.update_swap_request_where(
                 request_id, {"status": declined_status}, unset_fields=["refund_claimed_at"]
@@ -768,10 +774,11 @@ async def decline_at_pickup(
         )
 
     # 2. Put the item back on the app, now that the buyer has their credits.
-    #    Guarded on the item still being reserved, so it is safe to repeat.
+    #    Guarded on the item still being reserved for this swap, so a retry
+    #    never releases another buyer's reservation.
     try:
         if item_id and it:
-            await storage_service.set_item_status_if(item_id, "pending", "available")
+            await storage_service.release_item_reservation(item_id, request_id)
         settled = await swap_service.update_swap_request_where(
             request_id,
             {"status": declined_status, "decline_settled": False},

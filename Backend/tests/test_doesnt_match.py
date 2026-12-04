@@ -365,7 +365,7 @@ def test_failed_relist_after_refund_retries_the_relist_only(world):
     request_id = _approved(world)
     with patch.object(
         storage_service,
-        "set_item_status_if",
+        "release_item_reservation",
         AsyncMock(side_effect=RuntimeError("db down")),
     ):
         res = world.decline(request_id)
@@ -434,3 +434,46 @@ def test_owner_is_notified_once_across_retries(world):
     world.decline(request_id)
 
     world.notify_mock.assert_awaited_once()
+
+
+# ---- a decline that stopped part way, then a retry ------------------------------------------
+
+
+def test_decline_retry_finishes_a_refund_whose_balance_update_failed(world):
+    request_id = _approved(world)
+
+    async def ledger_only(user_id, amount, reference_id=None, **kwargs):
+        world.references.add(reference_id)
+        raise RuntimeError("balance update failed after ledger insert")
+
+    world.refund_mock.side_effect = ledger_only
+    assert world.decline(request_id).status_code == 500
+    assert world.balances["buyer"] == 7.0
+
+    world.refund_mock.side_effect = world._refund
+    assert world.decline(request_id).status_code == 200
+    assert world.balances["buyer"] == 10.0
+
+
+def test_decline_retry_never_releases_a_newer_buyers_reservation(world):
+    from services import swap_service
+
+    request_id = _approved(world)
+    real_update = swap_service.update_swap_request_where
+
+    async def fail_settled_marker(rid, conditions, set_fields=None, unset_fields=None):
+        if (set_fields or {}).get("decline_settled") is True:
+            raise RuntimeError("stopped after relisting")
+        return await real_update(rid, conditions, set_fields, unset_fields)
+
+    with patch.object(swap_service, "update_swap_request_where", side_effect=fail_settled_marker):
+        assert world.decline(request_id).status_code == 500
+    assert world.item_doc()["status"] == "available"
+
+    next_request = world.request_swap(user="third")
+    assert world.decline(request_id).status_code == 200
+
+    assert world.swap_doc(request_id)["decline_settled"] is True
+    assert world.swap_doc(next_request)["status"] == "pending"
+    assert world.item_doc()["status"] == "pending"
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]

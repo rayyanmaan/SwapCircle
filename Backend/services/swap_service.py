@@ -41,8 +41,10 @@ async def create_swap_request(
     requester_id: str,
     credits_required: float,
     owner_id: Optional[str] = None,
+    request_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Create a new swap request."""
+    """Create a new swap request. request_id, if given, becomes its id (so the
+    item can be reserved for the request before it is written)."""
     db = get_db()
     swap_requests_collection = db["swap_requests"]
 
@@ -58,6 +60,8 @@ async def create_swap_request(
         "updated_at": datetime.now().isoformat(),
     }
 
+    if request_id:
+        request["_id"] = ObjectId(request_id)
     result = await swap_requests_collection.insert_one(request)
     request["_id"] = result.inserted_id
     return _convert_id(request)

@@ -36,7 +36,7 @@ def _matches_value(actual, cond) -> bool:
                 return False
             if op == "$nin" and actual in arg:
                 return False
-            if op == "$ne" and actual == arg:
+            if op == "$ne" and (arg in actual if isinstance(actual, list) else actual == arg):
                 return False
             if op == "$gt" and not (actual is not None and actual > arg):
                 return False
@@ -108,6 +108,8 @@ class FakeCollection:
             _set_path(doc, key, value)
         for key, value in update.get("$inc", {}).items():
             _set_path(doc, key, (_get_path(doc, key) or 0) + value)
+        for key, value in update.get("$push", {}).items():
+            _set_path(doc, key, list(_get_path(doc, key) or []) + [value])
         for key in update.get("$unset", {}):
             parts = key.split(".")
             parent = _get_path(doc, ".".join(parts[:-1])) if len(parts) > 1 else doc

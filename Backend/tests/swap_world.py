@@ -22,7 +22,10 @@ class SwapWorld:
         self.db = FakeDB()
         self.balances = {"owner": 10.0, "buyer": 10.0, "third": 10.0}
         self.ledger = []  # (user_id, amount, transaction_type)
-        self.references = set()  # reference_id of each credit write that had one
+        self.references = set()  # reference_id of each ledger entry that had one
+        # reference_id of each once-only credit applied to a balance (mirrors
+        # applied_credit_refs on the user, see credit_service.add_credits_once)
+        self.applied_references = set()
         self.users = {
             uid: {
                 "id": uid,
@@ -68,10 +71,16 @@ class SwapWorld:
     async def _add(
         self, user_id, amount, transaction_type="credit_add", description=None, reference_id=None
     ):
+        if reference_id:
+            # Like add_credits_once: a reference is only ever paid out once.
+            if reference_id not in self.applied_references:
+                self.applied_references.add(reference_id)
+                self.balances[user_id] += amount
+                self.ledger.append((user_id, amount, transaction_type))
+            self.references.add(reference_id)
+            return self.balances[user_id]
         self.balances[user_id] += amount
         self.ledger.append((user_id, amount, transaction_type))
-        if reference_id:
-            self.references.add(reference_id)
         return self.balances[user_id]
 
     async def _refund(
