@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { itemsAPI, userAPI } from '@/services/api';
 import { getItemMetadata, getImageUrl } from '@/utils/itemParser';
 
@@ -17,12 +17,20 @@ export function useProfileData(usernameProp, isAuthenticated, authUser) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // Which profile has finished loading. Refreshing the same profile (for
+  // example after a swap changes the balance) updates it in place instead of
+  // swapping the page for the loading screen, which would reset open tabs.
+  const loadedProfileRef = useRef(null);
+  const profileKey = usernameProp || authUser?.id || null;
+
   const isOwnProfile = useMemo(() => !usernameProp && isAuthenticated && authUser, [usernameProp, isAuthenticated, authUser]);
 
   useEffect(() => {
     const fetchUserData = async () => {
       try {
-        setLoading(true);
+        if (loadedProfileRef.current !== profileKey) {
+          setLoading(true);
+        }
         setError(null);
 
         let userData;
@@ -103,6 +111,7 @@ export function useProfileData(usernameProp, isAuthenticated, authUser) {
         console.error('Error fetching user data:', err);
         setError(err.message || 'Failed to load profile');
       } finally {
+        loadedProfileRef.current = profileKey;
         setLoading(false);
       }
     };
