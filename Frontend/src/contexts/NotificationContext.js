@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
-import { notificationsAPI } from '@/services/api';
+import { notificationsAPI, conversationsAPI } from '@/services/api';
 
 const NotificationContext = createContext(null);
 
@@ -10,6 +10,8 @@ export function NotificationProvider({ children }) {
   const { isAuthenticated, loading, user } = useAuth();
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  // Conversations with unread messages, for the header's Messages link
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const pollingIntervalRef = useRef(null);
   const shownToastIds = useRef(new Set()); // For preventing duplicate toast notifications
 
@@ -22,10 +24,22 @@ export function NotificationProvider({ children }) {
     };
   };
 
+  const refreshUnreadMessages = async () => {
+    try {
+      const data = await conversationsAPI.getUnreadCount();
+      setUnreadMessagesCount(data?.count || 0);
+    } catch (error) {
+      console.error('Error loading unread messages:', error);
+    }
+  };
+
   useEffect(() => {
     // Load notifications from backend
     const loadNotifications = async () => {
       if (!isAuthenticated || !user) return;
+
+      // Unread messages refresh on the same interval, independently
+      refreshUnreadMessages();
 
       try {
         const [notificationsData, unreadData] = await Promise.all([
@@ -73,6 +87,7 @@ export function NotificationProvider({ children }) {
       if (!isAuthenticated) {
         setNotifications([]);
         setUnreadCount(0);
+        setUnreadMessagesCount(0);
         shownToastIds.current.clear();
       }
       if (pollingIntervalRef.current) {
@@ -144,6 +159,8 @@ export function NotificationProvider({ children }) {
   const value = {
     notifications,
     unreadCount,
+    unreadMessagesCount,
+    refreshUnreadMessages,
     markAsRead,
     markAllAsRead,
     clearNotification,
@@ -154,6 +171,18 @@ export function NotificationProvider({ children }) {
       {children}
     </NotificationContext.Provider>
   );
+}
+
+/**
+ * Unread message count for the header. Safe outside NotificationProvider
+ * (returns 0), so components using it render in isolation too.
+ */
+export function useUnreadMessages() {
+  const context = useContext(NotificationContext);
+  return {
+    count: context?.unreadMessagesCount || 0,
+    refresh: context?.refreshUnreadMessages || (async () => {}),
+  };
 }
 
 export function useNotifications() {

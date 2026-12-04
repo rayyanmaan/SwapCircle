@@ -1086,5 +1086,46 @@ export const ratingAPI = {
   },
 };
 
+/**
+ * Item chat: conversations between a buyer and an item's owner.
+ */
+export const conversationsAPI = {
+  /** My conversations, newest first. */
+  async list() {
+    return apiRequest('/conversations', { method: 'GET' });
+  },
+
+  /** Open (or reuse) my conversation about an item with its owner. */
+  async open(itemId) {
+    return apiRequest('/conversations', { method: 'POST', body: { item_id: itemId } });
+  },
+
+  /** { count } of conversations with unread messages. */
+  async getUnreadCount() {
+    return apiRequest('/conversations/unread-count', { method: 'GET' });
+  },
+
+  async get(conversationId) {
+    return apiRequest(`/conversations/${conversationId}`, { method: 'GET' });
+  },
+
+  /** Messages oldest to newest; with `after`, only messages newer than that time. */
+  async getMessages(conversationId, after) {
+    const query = after ? `?after=${encodeURIComponent(after)}` : '';
+    return apiRequest(`/conversations/${conversationId}/messages${query}`, { method: 'GET' });
+  },
+
+  async send(conversationId, body) {
+    return apiRequest(`/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      body: { body },
+    });
+  },
+
+  async markRead(conversationId) {
+    return apiRequest(`/conversations/${conversationId}/read`, { method: 'POST' });
+  },
+};
+
 export { apiRequest };
 export default apiRequest;
