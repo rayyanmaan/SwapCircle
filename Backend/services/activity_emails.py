@@ -1,0 +1,137 @@
+"""Activity emails: tell people about new swap requests and new messages.
+
+One function per email. Each one is meant to run as a FastAPI background task,
+so a slow or failing email never slows down or fails the request that caused
+it. Everything goes out through dispatch_email (SMTP in production, logged in
+development). Failures are logged and never raised.
+
+Later email features add their functions here.
+"""
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+from typing import Optional
+
+from config_defaults.settings import settings
+from services import conversation_service, user_service
+from services.email_dispatch import dispatch_email
+
+log = logging.getLogger("swapcircle.activity_emails")
+
+FOOTER = "You're getting this because you have a SwapCircle account."
+MESSAGE_EMAIL_INTERVAL = timedelta(hours=1)
+MESSAGE_EXCERPT_LENGTH = 140
+
+
+def _name(user: Optional[dict]) -> str:
+    if not user:
+        return "Someone"
+    return user.get("full_name") or user.get("username") or "Someone"
+
+
+def _credits_phrase(amount) -> str:
+    try:
+        value = float(amount)
+    except (TypeError, ValueError):
+        return f"{amount} credits"
+    text = str(int(value)) if value.is_integer() else f"{value:g}"
+    return f"{text} credit" if text == "1" else f"{text} credits"
+
+
+async def _send(to: Optional[str], subject: str, body: str) -> bool:
+    """Send one email without blocking the server. Returns whether it went out."""
+    if not to:
+        log.warning("Activity email skipped, no address: %s", subject)
+        return False
+    try:
+        # dispatch_email talks to SMTP synchronously; keep it off the event loop
+        await asyncio.to_thread(dispatch_email, to, subject, body)
+        return True
+    except Exception as exc:
+        log.error("Activity email failed to=%s subject=%s: %s", to, subject, exc)
+        return False
+
+
+# ---- the emails -------------------------------------------------------------
+
+
+def new_request_email(buyer_name: str, item_title: str, credits) -> tuple:
+    """Subject and body for a new swap request."""
+    link = f"{settings.frontend_url}/profile?tab=swap-requests"
+    subject = f"{buyer_name} wants your {item_title}"
+    body = (
+        f"{buyer_name} requested your {item_title} for {_credits_phrase(credits)}. "
+        f"Open SwapCircle to approve or decline.\n"
+        f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def new_message_email(
+    sender_name: str, item_title: str, message_body: str, conversation_id: str
+) -> tuple:
+    """Subject and body for a new chat message."""
+    link = f"{settings.frontend_url}/messages/{conversation_id}"
+    excerpt = message_body[:MESSAGE_EXCERPT_LENGTH]
+    if len(message_body) > MESSAGE_EXCERPT_LENGTH:
+        excerpt += "..."
+    subject = f"New message about {item_title}"
+    body = (
+        f"{sender_name} sent you a message about {item_title}.\n\n"
+        f"\"{excerpt}\"\n\n"
+        f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+# ---- background tasks ---------------------------------------------------------
+
+
+async def send_new_request_email(
+    owner_id: str, buyer_id: str, item_title: str, credits
+) -> bool:
+    """Email the item owner that a buyer requested their item."""
+    try:
+        owner = await user_service.get_user_by_id(owner_id)
+        buyer = await user_service.get_user_by_id(buyer_id)
+        subject, body = new_request_email(_name(buyer), item_title, credits)
+        return await _send((owner or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("New request email failed for owner %s: %s", owner_id, exc)
+        return False
+
+
+async def send_new_message_email(
+    conversation_id: str,
+    recipient_id: str,
+    sender_id: str,
+    item_title: str,
+    message_body: str,
+) -> bool:
+    """Email the recipient of a new message, at most once an hour per conversation.
+
+    The hourly slot is claimed with one guarded write before sending, so a
+    burst of messages sends a single email.
+    """
+    try:
+        now = datetime.now()
+        claimed = await conversation_service.claim_email_slot(
+            conversation_id,
+            recipient_id,
+            now=now.isoformat(timespec="microseconds"),
+            not_since=(now - MESSAGE_EMAIL_INTERVAL).isoformat(timespec="microseconds"),
+        )
+        if not claimed:
+            return False
+        recipient = await user_service.get_user_by_id(recipient_id)
+        sender = await user_service.get_user_by_id(sender_id)
+        subject, body = new_message_email(
+            _name(sender), item_title, message_body, conversation_id
+        )
+        return await _send((recipient or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("New message email failed for %s: %s", recipient_id, exc)
+        return False
