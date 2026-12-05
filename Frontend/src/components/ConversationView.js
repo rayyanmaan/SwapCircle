@@ -13,6 +13,11 @@ import { Avatar, ItemThumb, DELETED_ITEM_TEXT } from './MessagesInbox';
 export const MESSAGE_MAX_LENGTH = 1000;
 const POLL_MS = 5000;
 
+function newClientMessageId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 /** Append messages we don't already have, keeping oldest-to-newest order. */
 function mergeMessages(current, incoming) {
   if (!incoming?.length) return current;
@@ -37,16 +42,23 @@ export default function ConversationView({ conversationId }) {
   const [sendError, setSendError] = useState(null);
   const [showReport, setShowReport] = useState(false);
   const [reported, setReported] = useState(false);
-  const lastSeenRef = useRef(null);
+  // Where the next check for new messages starts: the newest message fetched
+  // from the server. A message we just sent is shown straight away but does
+  // not move this, so a message that arrived before it still gets fetched.
+  const lastFetchedRef = useRef(null);
+  // The id of the message being sent; reused if Send is retried after an error
+  const pendingSendRef = useRef({ text: null, id: null });
   const endRef = useRef(null);
   // The header refresh changes identity on each render; keep the latest in a
   // ref so the 5-second poll below isn't restarted by it.
   const refreshUnreadRef = useRef(refreshUnread);
   refreshUnreadRef.current = refreshUnread;
 
+  // Read only up to the newest message fetched, never past it
   const markRead = useCallback(async () => {
+    if (!lastFetchedRef.current) return;
     try {
-      await conversationsAPI.markRead(conversationId);
+      await conversationsAPI.markRead(conversationId, lastFetchedRef.current);
       await refreshUnreadRef.current();
     } catch (err) {
       console.error('Error marking conversation read:', err);
@@ -73,7 +85,7 @@ export default function ConversationView({ conversationId }) {
         const list = Array.isArray(msgs) ? msgs : [];
         setConversation(conv);
         setMessages(list);
-        lastSeenRef.current = list.length ? list[list.length - 1].created_at : null;
+        lastFetchedRef.current = list.length ? list[list.length - 1].created_at : null;
         markRead();
       } catch (err) {
         if (cancelled) return;
@@ -97,9 +109,9 @@ export default function ConversationView({ conversationId }) {
     if (!conversation) return undefined;
     const interval = setInterval(async () => {
       try {
-        const fresh = await conversationsAPI.getMessages(conversationId, lastSeenRef.current);
+        const fresh = await conversationsAPI.getMessages(conversationId, lastFetchedRef.current);
         if (Array.isArray(fresh) && fresh.length) {
-          lastSeenRef.current = fresh[fresh.length - 1].created_at;
+          lastFetchedRef.current = fresh[fresh.length - 1].created_at;
           setMessages((prev) => mergeMessages(prev, fresh));
           if (fresh.some((m) => m.sender_id !== user?.id)) {
             markRead();
@@ -123,12 +135,15 @@ export default function ConversationView({ conversationId }) {
     if (!canSend) return;
     setSending(true);
     setSendError(null);
+    const text = draft.trim();
+    // Retrying the same text reuses its id, so it can't be stored twice
+    if (pendingSendRef.current.text !== text) {
+      pendingSendRef.current = { text, id: newClientMessageId() };
+    }
     try {
-      const message = await conversationsAPI.send(conversationId, draft.trim());
+      const message = await conversationsAPI.send(conversationId, text, pendingSendRef.current.id);
       setMessages((prev) => mergeMessages(prev, [message]));
-      if (!lastSeenRef.current || message.created_at > lastSeenRef.current) {
-        lastSeenRef.current = message.created_at;
-      }
+      pendingSendRef.current = { text: null, id: null };
       setDraft('');
     } catch (err) {
       setSendError(err.message || 'Could not send your message. Please try again.');

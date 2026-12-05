@@ -62,9 +62,24 @@ describe('ConversationView', () => {
     expect(items[1]).toHaveTextContent('Yes it is')
   })
 
-  test('opening the conversation marks it read', async () => {
+  test('opening the conversation marks it read up to the newest message shown', async () => {
+    const api = await renderChat({
+      messages: [
+        msg('m1', 'owner_1', 'Hello', '2026-12-12T10:00:00.000000'),
+        msg('m2', 'owner_1', 'Still there?', '2026-12-12T10:02:00.000000'),
+      ],
+    })
+    await waitFor(() =>
+      expect(api.conversationsAPI.markRead).toHaveBeenCalledWith(
+        'conv_1',
+        '2026-12-12T10:02:00.000000'
+      )
+    )
+  })
+
+  test('an empty conversation is not marked read', async () => {
     const api = await renderChat()
-    await waitFor(() => expect(api.conversationsAPI.markRead).toHaveBeenCalledWith('conv_1'))
+    expect(api.conversationsAPI.markRead).not.toHaveBeenCalled()
   })
 
   test('messages are rendered as text, never as HTML', async () => {
@@ -85,7 +100,11 @@ describe('ConversationView', () => {
     await userEvent.click(send)
 
     await waitFor(() =>
-      expect(api.conversationsAPI.send).toHaveBeenCalledWith('conv_1', 'Can I pick it up tomorrow?')
+      expect(api.conversationsAPI.send).toHaveBeenCalledWith(
+        'conv_1',
+        'Can I pick it up tomorrow?',
+        expect.any(String)
+      )
     )
     expect(await screen.findByText('Can I pick it up tomorrow?')).toBeInTheDocument()
     expect(box).toHaveValue('')
@@ -98,7 +117,11 @@ describe('ConversationView', () => {
     expect(api.conversationsAPI.send).not.toHaveBeenCalled()
     await userEvent.type(box, '{Enter}')
     await waitFor(() =>
-      expect(api.conversationsAPI.send).toHaveBeenCalledWith('conv_1', 'Line one\nLine two')
+      expect(api.conversationsAPI.send).toHaveBeenCalledWith(
+        'conv_1',
+        'Line one\nLine two',
+        expect.any(String)
+      )
     )
   })
 
@@ -165,5 +188,64 @@ describe('ConversationView', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('This conversation could not be found.')
     )
     expect(screen.queryByPlaceholderText('Write a message')).not.toBeInTheDocument()
+  })
+
+  test('a message that arrives between checks is not skipped when you reply', async () => {
+    jest.useFakeTimers()
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    const api = await renderChat({
+      messages: [msg('m1', 'owner_1', 'Hello', '2026-12-12T10:00:00.000000')],
+    })
+    // Bob's message (10:00:02) reaches the server but isn't fetched yet.
+    // Alice replies at 10:00:03 before the next check.
+    api.conversationsAPI.send.mockResolvedValueOnce(
+      msg('m3', 'user_1', 'Hi Bob', '2026-12-12T10:00:03.000000')
+    )
+    await user.type(screen.getByPlaceholderText('Write a message'), 'Hi Bob{Enter}')
+    expect(await screen.findByText('Hi Bob')).toBeInTheDocument()
+
+    api.conversationsAPI.getMessages.mockResolvedValueOnce([
+      msg('m2', 'owner_1', 'Are you still keen?', '2026-12-12T10:00:02.000000'),
+      msg('m3', 'user_1', 'Hi Bob', '2026-12-12T10:00:03.000000'),
+    ])
+    await act(async () => {
+      jest.advanceTimersByTime(5000)
+    })
+
+    // The check still starts from the last fetched message, not the reply
+    expect(api.conversationsAPI.getMessages).toHaveBeenLastCalledWith(
+      'conv_1',
+      '2026-12-12T10:00:00.000000'
+    )
+    expect(await screen.findByText('Are you still keen?')).toBeInTheDocument()
+    const items = within(screen.getByRole('list', { name: 'Messages' }))
+      .getAllByRole('listitem')
+      .map((li) => li.textContent)
+      .filter(Boolean)
+    expect(items.filter((t) => t.includes('Hi Bob'))).toHaveLength(1)
+    expect(items.findIndex((t) => t.includes('Are you still keen?'))).toBeLessThan(
+      items.findIndex((t) => t.includes('Hi Bob'))
+    )
+  })
+
+  test('retrying a failed send reuses its id, and a new message gets a new id', async () => {
+    const api = await renderChat()
+    api.conversationsAPI.send.mockRejectedValueOnce(new Error('Network down'))
+    const box = screen.getByPlaceholderText('Write a message')
+    const sendButton = screen.getByRole('button', { name: 'Send' })
+
+    await userEvent.type(box, 'Hello')
+    await userEvent.click(sendButton)
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    await userEvent.click(sendButton)
+    await waitFor(() => expect(api.conversationsAPI.send).toHaveBeenCalledTimes(2))
+
+    const [first, second] = api.conversationsAPI.send.mock.calls
+    expect(second[2]).toBe(first[2])
+
+    await userEvent.type(box, 'Another one')
+    await userEvent.click(sendButton)
+    await waitFor(() => expect(api.conversationsAPI.send).toHaveBeenCalledTimes(3))
+    expect(api.conversationsAPI.send.mock.calls[2][2]).not.toBe(first[2])
   })
 })

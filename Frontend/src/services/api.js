@@ -1115,15 +1115,25 @@ export const conversationsAPI = {
     return apiRequest(`/conversations/${conversationId}/messages${query}`, { method: 'GET' });
   },
 
-  async send(conversationId, body) {
+  /**
+   * Send a message. Pass the same clientMessageId when retrying after an
+   * error, so the message is never stored twice.
+   */
+  async send(conversationId, body, clientMessageId) {
+    const payload = { body };
+    if (clientMessageId) payload.client_message_id = clientMessageId;
     return apiRequest(`/conversations/${conversationId}/messages`, {
       method: 'POST',
-      body: { body },
+      body: payload,
     });
   },
 
-  async markRead(conversationId) {
-    return apiRequest(`/conversations/${conversationId}/read`, { method: 'POST' });
+  /** Mark read up to `upTo`: the created_at of the newest message shown. */
+  async markRead(conversationId, upTo) {
+    return apiRequest(`/conversations/${conversationId}/read`, {
+      method: 'POST',
+      body: upTo ? { up_to: upTo } : {},
+    });
   },
 };
 
