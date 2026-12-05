@@ -177,20 +177,149 @@ def test_unread_counts_conversations_not_messages(world):
     assert view["unread_count"] == 2
 
 
+def _read(world, conversation_id, user, up_to=None):
+    body = {"up_to": up_to} if up_to else None
+    return world.call("POST", f"/conversations/{conversation_id}/read", user, json=body)
+
+
 def test_reading_clears_only_your_own_unread(world):
     conversation_id = _conversation(world)
     _send(world, conversation_id, "Hello")
-    _send(world, conversation_id, "Hi back", user="owner")
-    assert _unread(world, "owner") == 0  # replying counts as reading
+    reply = _send(world, conversation_id, "Hi back", user="owner").json()
     assert _unread(world, "buyer") == 1
 
-    res = world.call("POST", f"/conversations/{conversation_id}/read", "buyer")
+    res = _read(world, conversation_id, "buyer", up_to=reply["created_at"])
 
     assert res.status_code == 200
+    assert res.json()["unread_count"] == 0
     assert _unread(world, "buyer") == 0
-    _send(world, conversation_id, "Another", user="owner")
-    world.call("POST", f"/conversations/{conversation_id}/read", "owner")
-    assert _unread(world, "buyer") == 1
+    assert _unread(world, "owner") == 1  # the owner hasn't read "Hello" yet
+
+
+def test_replying_does_not_mark_unseen_messages_read(world):
+    conversation_id = _conversation(world)
+    _send(world, conversation_id, "Are you there?")
+    # The owner replies without having loaded the buyer's message
+    _send(world, conversation_id, "Hello!", user="owner")
+    assert _unread(world, "owner") == 1
+
+
+def test_read_only_clears_up_to_the_last_message_the_reader_saw(world):
+    conversation_id = _conversation(world)
+    seen = _send(world, conversation_id, "First").json()
+    _send(world, conversation_id, "Second, not loaded yet")
+
+    res = _read(world, conversation_id, "owner", up_to=seen["created_at"])
+
+    assert res.json()["unread_count"] == 1
+    assert _unread(world, "owner") == 1
+    view = world.call("GET", f"/conversations/{conversation_id}", "owner").json()
+    assert view["unread_count"] == 1
+
+
+def test_an_older_read_never_unreads_anything(world):
+    conversation_id = _conversation(world)
+    first = _send(world, conversation_id, "First").json()
+    second = _send(world, conversation_id, "Second").json()
+    _read(world, conversation_id, "owner", up_to=second["created_at"])
+
+    _read(world, conversation_id, "owner", up_to=first["created_at"])
+
+    assert _unread(world, "owner") == 0
+
+
+def test_read_without_a_time_marks_everything_read(world):
+    conversation_id = _conversation(world)
+    _send(world, conversation_id, "One")
+    _send(world, conversation_id, "Two")
+    assert _read(world, conversation_id, "owner").json()["unread_count"] == 0
+    assert _unread(world, "owner") == 0
+
+
+def test_read_with_a_bad_time_is_422(world):
+    conversation_id = _conversation(world)
+    assert _read(world, conversation_id, "owner", up_to="zzz").status_code == 422
+
+
+# ---- a send that fails part way ------------------------------------------------
+
+
+def _send_with_id(world, conversation_id, body, client_message_id, user="buyer"):
+    return world.call(
+        "POST",
+        f"/conversations/{conversation_id}/messages",
+        user,
+        json={"body": body, "client_message_id": client_message_id},
+    )
+
+
+def test_a_failed_inbox_update_is_finished_by_retrying_without_a_duplicate(world):
+    from unittest.mock import AsyncMock, patch
+
+    from services import conversation_service
+
+    conversation_id = _conversation(world)
+    with patch.object(
+        conversation_service,
+        "sync_conversation",
+        AsyncMock(side_effect=RuntimeError("write failed")),
+    ):
+        failed = _send_with_id(world, conversation_id, "First message", "c-1")
+
+    assert failed.status_code == 500
+    assert world.call("GET", "/conversations", "owner").json() == []  # not shown yet
+
+    retry = _send_with_id(world, conversation_id, "First message", "c-1")
+
+    assert retry.status_code == 201
+    assert len(world.db["messages"].docs) == 1
+    inbox = world.call("GET", "/conversations", "owner").json()
+    assert [c["last_message_preview"] for c in inbox] == ["First message"]
+    assert _unread(world, "owner") == 1
+
+
+def test_the_next_fetch_fixes_an_unfinished_inbox_update(world):
+    from unittest.mock import AsyncMock, patch
+
+    from services import conversation_service
+
+    conversation_id = _conversation(world)
+    with patch.object(
+        conversation_service,
+        "sync_conversation",
+        AsyncMock(side_effect=RuntimeError("write failed")),
+    ):
+        _send_with_id(world, conversation_id, "First message", "c-1")
+
+    # The sender's page checks for messages and the inbox catches up
+    world.call("GET", f"/conversations/{conversation_id}/messages", "buyer")
+
+    assert world.call("GET", "/conversations", "owner").json()[0]["last_message_preview"] == (
+        "First message"
+    )
+    assert _unread(world, "owner") == 1
+
+
+def test_the_same_client_message_id_is_stored_once(world):
+    conversation_id = _conversation(world)
+    first = _send_with_id(world, conversation_id, "Hello", "c-1").json()
+    again = _send_with_id(world, conversation_id, "Hello", "c-1").json()
+
+    assert first["id"] == again["id"]
+    assert len(world.db["messages"].docs) == 1
+    assert _unread(world, "owner") == 1
+    assert world.call("GET", f"/conversations/{conversation_id}", "owner").json()[
+        "unread_count"
+    ] == 1
+
+
+def test_client_message_ids_are_per_conversation(world):
+    other_item = _add_item(world, "Denim skirt")
+    a = _conversation(world)
+    b = _open(world, item_id=other_item).json()["id"]
+    _send_with_id(world, a, "Hello", "c-1")
+    _send_with_id(world, b, "Hello", "c-1")
+    assert len(world.db["messages"].docs) == 2
 
 
 def test_preview_is_the_first_80_characters(world):
@@ -239,6 +368,26 @@ def test_new_messages_do_not_create_notifications(world):
 
 
 # ---- reading messages ----------------------------------------------------------
+
+
+def test_opening_a_long_conversation_returns_the_newest_500_oldest_first(world):
+    conversation_id = _conversation(world)
+    world.db["messages"].docs.extend(
+        {
+            "conversation_id": conversation_id,
+            "sender_id": "buyer",
+            "type": "text",
+            "body": f"m{i}",
+            "created_at": f"2026-12-12T10:{i // 60:02d}:{i % 60:02d}.000000",
+        }
+        for i in range(505)
+    )
+
+    messages = world.call("GET", f"/conversations/{conversation_id}/messages", "owner").json()
+
+    assert len(messages) == 500
+    assert messages[0]["body"] == "m5"
+    assert messages[-1]["body"] == "m504"
 
 
 def test_messages_after_a_time_returns_only_newer_ones(world):
@@ -313,3 +462,7 @@ def test_indexes_include_one_conversation_per_item_and_buyer(world):
     conversation_indexes = world.db["conversations"].indexes
     assert ([("item_id", 1), ("buyer_id", 1)], {"unique": True}) in conversation_indexes
     assert ([("conversation_id", 1), ("created_at", 1)], {}) in world.db["messages"].indexes
+    assert (
+        [("conversation_id", 1), ("client_message_id", 1)],
+        {"unique": True, "partialFilterExpression": {"client_message_id": {"$exists": True}}},
+    ) in world.db["messages"].indexes
