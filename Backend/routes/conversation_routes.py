@@ -5,13 +5,15 @@
 - GET  /conversations/unread-count          how many conversations have unread messages
 - GET  /conversations/{id}                  one conversation with its item and the other person
 - GET  /conversations/{id}/messages?after=  messages, optionally only newer than a time
-- POST /conversations/{id}/messages { body } send a text message
-- POST /conversations/{id}/read             mark read for me
+- POST /conversations/{id}/messages { body, client_message_id? }
+                                            send a text message (retry-safe with client_message_id)
+- POST /conversations/{id}/read { up_to? }  mark read for me, up to a message time
 
 Only the conversation's owner and buyer can read or write it; anyone else gets
 404, so the API doesn't confirm the conversation exists.
 """
 
+from datetime import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -32,11 +34,29 @@ class OpenConversationRequest(BaseModel):
 
 class SendMessageRequest(BaseModel):
     body: str = Field(min_length=1, max_length=MESSAGE_MAX_LENGTH)
+    # Chosen by the client per message; sending again with the same id is a retry
+    client_message_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
 
     @field_validator("body", mode="before")
     @classmethod
     def _strip(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+
+class MarkReadRequest(BaseModel):
+    # The created_at of the newest message the client has shown
+    up_to: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("up_to")
+    @classmethod
+    def _iso_time(cls, value):
+        if value is None:
+            return value
+        try:
+            datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("up_to must be a message time") from exc
+        return value
 
 
 def _public_user(user: Optional[dict]) -> Optional[dict]:
@@ -148,19 +168,50 @@ async def get_messages(
 ):
     user_id = auth_service.get_user_id_from_request(request)
     conversation = await _member_conversation_or_404(conversation_id, user_id)
-    return await conversation_service.list_messages(conversation["id"], after=after)
+    messages = await conversation_service.list_messages(conversation["id"], after=after)
+
+    # If an earlier send stored its message but didn't finish updating the
+    # inbox, the newest message is ahead of last_message_at: fix it now.
+    newest = messages[-1]["created_at"] if messages else None
+    if newest and newest > (conversation.get("last_message_at") or ""):
+        try:
+            await conversation_service.sync_conversation(conversation["id"])
+        except Exception as exc:
+            print(f"WARNING: could not update inbox for conversation {conversation_id}: {exc}")
+    return messages
 
 
 @router.post("/{conversation_id}/messages", status_code=status.HTTP_201_CREATED)
 async def send_message(conversation_id: str, body: SendMessageRequest, request: Request):
     user_id = auth_service.get_user_id_from_request(request)
     conversation = await _member_conversation_or_404(conversation_id, user_id)
-    return await conversation_service.send_message(conversation, user_id, body.body)
+    try:
+        return await conversation_service.send_message(
+            conversation, user_id, body.body, client_message_id=body.client_message_id
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Your message may not have been sent. Please try again.",
+        ) from exc
 
 
 @router.post("/{conversation_id}/read", status_code=status.HTTP_200_OK)
-async def mark_read(conversation_id: str, request: Request):
+async def mark_read(
+    conversation_id: str, request: Request, body: Optional[MarkReadRequest] = None
+):
+    """Mark read up to `up_to` (the newest message the client has shown).
+
+    Messages newer than up_to stay unread. Without up_to, everything stored
+    so far is marked read.
+    """
     user_id = auth_service.get_user_id_from_request(request)
     conversation = await _member_conversation_or_404(conversation_id, user_id)
-    await conversation_service.mark_read(conversation, user_id)
-    return {"status": "ok", "unread_count": 0}
+    up_to = body.up_to if body else None
+    if not up_to:
+        newest = await conversation_service.list_messages(conversation["id"], limit=1)
+        if not newest:
+            return {"status": "ok", "unread_count": 0}
+        up_to = newest[-1]["created_at"]
+    unread = await conversation_service.mark_read(conversation, user_id, up_to)
+    return {"status": "ok", "unread_count": unread}
