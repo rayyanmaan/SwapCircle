@@ -41,9 +41,11 @@ async def lifespan(app: FastAPI):
         from services.university_service import seed_universities_if_empty
         from services.storage_service import ensure_item_indexes
         from services.conversation_service import ensure_conversation_indexes
+        from services.swap_service import ensure_swap_indexes
         from services.credit_service import ensure_credit_indexes
         await ensure_item_indexes()
         await ensure_conversation_indexes()
+        await ensure_swap_indexes()
         await ensure_credit_indexes()
         asyncio.create_task(seed_universities_if_empty())
     try:

@@ -10,6 +10,16 @@ from database.connection import get_db
 from models.swap_request_model import ACTIVE_SWAP_STATUSES, ENDED_SWAP_STATUSES
 
 
+async def ensure_swap_indexes() -> None:
+    """Create indexes on the swap_requests collection (idempotent)."""
+    try:
+        col = get_db()["swap_requests"]
+        # The pickup deadline check finds approved swaps by their deadline.
+        await col.create_index([("status", 1), ("pickup_by", 1)])
+    except Exception as exc:
+        print(f"[swap_service] ensure_swap_indexes failed (non-fatal): {exc}")
+
+
 def _get_db_optional():
     """Return database handle or None if not connected."""
     try:
@@ -218,6 +228,12 @@ async def get_held_credits(user_id: str) -> float:
                 {
                     "status": "declined_at_pickup",
                     "decline_settled": False,
+                    "refunded_at": {"$exists": False},
+                },
+                # Expired, but the refund has not gone through yet
+                {
+                    "status": "expired",
+                    "expiry_settled": False,
                     "refunded_at": {"$exists": False},
                 },
             ],
