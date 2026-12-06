@@ -42,10 +42,10 @@ EXPIRED = SwapRequestStatus.EXPIRED.value
 EXPIRED_TEXT_BUYER = (
     "This swap expired because no pickup was agreed. Your {credits} {verb} back."
 )
-EXPIRED_TEXT_OWNER = (
-    "This swap expired because no pickup was agreed. Your item is listed again."
-)
 OVERDUE_TEXT = "Did you get {item}? Tap Got it or Doesn't match to finish the swap."
+
+# Notifications name the item, since someone may have several swaps going.
+EXPIRED_NOTIFICATION_PREFIX = 'Your swap for "{item}" expired because no pickup was agreed.'
 
 
 def to_iso(moment: datetime) -> str:
@@ -99,6 +99,14 @@ def _credits_phrase(amount) -> tuple:
 def expired_text_for_buyer(credits_required) -> str:
     credits, verb = _credits_phrase(credits_required)
     return EXPIRED_TEXT_BUYER.format(credits=credits, verb=verb)
+
+
+def expired_notification(item_title: str, credits_required=None, is_owner=False) -> str:
+    prefix = EXPIRED_NOTIFICATION_PREFIX.format(item=item_title)
+    if is_owner:
+        return f"{prefix} Your item is listed again."
+    credits, verb = _credits_phrase(credits_required)
+    return f"{prefix} Your {credits} {verb} back."
 
 
 async def _find(query: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -189,9 +197,9 @@ async def _settle_expiry(swap: Dict[str, Any], now: datetime) -> bool:
 
     # 3. Tell both people, once: only the call that settled it does.
     owner_id = swap.get("owner_id") or (item or {}).get("owner_id")
-    messages = [(buyer_id, expired_text_for_buyer(credits_required))]
+    messages = [(buyer_id, expired_notification(item_title, credits_required))]
     if owner_id:
-        messages.append((owner_id, EXPIRED_TEXT_OWNER))
+        messages.append((owner_id, expired_notification(item_title, is_owner=True)))
     for user_id, message in messages:
         other_id = owner_id if user_id == buyer_id else buyer_id
         try:

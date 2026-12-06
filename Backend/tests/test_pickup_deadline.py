@@ -144,10 +144,12 @@ def test_expiry_notifies_both_people_with_how_it_ended(world):
     sent = {n["user_id"]: n for n in _notifications(world, "swap_expired")}
     assert set(sent) == {"buyer", "owner"}
     assert sent["buyer"]["message"] == (
-        "This swap expired because no pickup was agreed. Your 3 credits are back."
+        'Your swap for "Olive jacket" expired because no pickup was agreed. '
+        "Your 3 credits are back."
     )
     assert sent["owner"]["message"] == (
-        "This swap expired because no pickup was agreed. Your item is listed again."
+        'Your swap for "Olive jacket" expired because no pickup was agreed. '
+        "Your item is listed again."
     )
     assert all(n["request_id"] == request_id for n in sent.values())
 
