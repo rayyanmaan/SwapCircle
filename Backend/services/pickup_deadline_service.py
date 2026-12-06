@@ -160,16 +160,16 @@ async def _settle_expiry(swap: Dict[str, Any], now: datetime) -> bool:
         if not claimed:
             return False  # another run is refunding it, or already did
 
-        reference_id = _expiry_refund_reference(request_id)
         try:
-            if not await credit_service.has_transaction_with_reference(reference_id):
-                await credit_service.refund_credits(
-                    user_id=buyer_id,
-                    amount=credits_required,
-                    transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
-                    description=f"Credits refunded, swap expired with no pickup agreed: {item_title}",
-                    reference_id=reference_id,
-                )
+            # Tied to this swap, so it is made at most once; a retry after a
+            # refund that failed part way only finishes what's missing.
+            await credit_service.refund_credits(
+                user_id=buyer_id,
+                amount=credits_required,
+                transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+                description=f"Credits refunded, swap expired with no pickup agreed: {item_title}",
+                reference_id=_expiry_refund_reference(request_id),
+            )
         except Exception:
             # Release the claim so the next run tries again.
             await swap_service.update_swap_request_where(
@@ -185,8 +185,10 @@ async def _settle_expiry(swap: Dict[str, Any], now: datetime) -> bool:
         )
 
     # 2. Put the item back on the app, now that the buyer has their credits.
+    #    Only this swap's reservation is released, so a retry never frees an
+    #    item a newer buyer has reserved since.
     if item_id and item:
-        await storage_service.set_item_status_if(item_id, "pending", "available")
+        await storage_service.release_item_reservation(item_id, request_id)
     settled = await swap_service.update_swap_request_where(
         request_id,
         {"status": EXPIRED, "expiry_settled": False},

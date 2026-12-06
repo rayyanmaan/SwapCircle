@@ -412,3 +412,68 @@ def test_another_buyer_cannot_take_the_item_while_the_refund_is_pending(world):
 
     res = world.call("POST", f"/swaps/items/{world.item_id}/request", "third")
     assert res.status_code == 400
+
+
+# ---- a refund or relisting that stops part way -------------------------------------------
+
+
+def test_expiry_finishes_a_refund_whose_balance_update_failed(world):
+    # The ledger entry was written, then the balance update failed.
+    request_id = _approved(world)
+    now = _pickup_by(world, request_id) + timedelta(seconds=1)
+
+    async def ledger_only(user_id, amount, reference_id=None, **kwargs):
+        world.references.add(reference_id)
+        raise RuntimeError("balance update failed after ledger insert")
+
+    world.refund_mock.side_effect = ledger_only
+    _run(now)
+    assert world.balances["buyer"] == 7.0
+    assert world.swap_doc(request_id)["expiry_settled"] is False
+
+    world.refund_mock.side_effect = world._refund
+    _run(now + timedelta(minutes=15))
+
+    assert world.balances["buyer"] == 10.0
+    assert world.swap_doc(request_id)["expiry_settled"] is True
+
+
+def test_the_reservation_records_its_request(world):
+    request_id = world.request_swap()
+    assert world.item_doc()["reserved_for_request_id"] == request_id
+
+
+def test_retrying_an_old_expiry_never_releases_a_newer_buyers_reservation(world):
+    from services import swap_service
+
+    request_id = _approved(world)
+    now = _pickup_by(world, request_id) + timedelta(seconds=1)
+    real_update = swap_service.update_swap_request_where
+
+    async def fail_settled_marker(rid, conditions, set_fields=None, unset_fields=None):
+        if (set_fields or {}).get("expiry_settled") is True:
+            raise RuntimeError("stopped after relisting")
+        return await real_update(rid, conditions, set_fields, unset_fields)
+
+    with patch.object(swap_service, "update_swap_request_where", side_effect=fail_settled_marker):
+        _run(now)
+    assert world.item_doc()["status"] == "available"
+    assert world.swap_doc(request_id)["expiry_settled"] is False
+
+    next_request = world.request_swap(user="third")
+    _run(now + timedelta(minutes=15))
+
+    assert world.swap_doc(request_id)["expiry_settled"] is True
+    assert world.swap_doc(next_request)["status"] == "pending"
+    assert world.item_doc()["status"] == "pending"
+    assert world.item_doc()["reserved_for_request_id"] == next_request
+    assert world.refunds_to("buyer") == [("buyer", 3.0, "credit_add")]
+
+
+def test_an_item_reserved_before_reservations_named_their_request_is_still_released(world):
+    request_id = _approved(world)
+    world.item_doc().pop("reserved_for_request_id")
+
+    _run(_pickup_by(world, request_id) + timedelta(seconds=1))
+
+    assert world.item_doc()["status"] == "available"
