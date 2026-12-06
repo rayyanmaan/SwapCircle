@@ -348,3 +348,81 @@ describe('SwapRequests finishing a decline', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   })
 })
+
+describe('SwapRequests pickup deadline', () => {
+  const inDays = (days) => {
+    const date = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+    // Server-style local ISO time with microseconds
+    const pad = (n, w = 2) => String(n).padStart(w, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+      date.getHours()
+    )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.000000`
+  }
+
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  test('the buyer sees the date to agree a pickup by and the days left', async () => {
+    const { formatPickupDate } = require('@/utils/pickupDeadline')
+    const pickup_by = inDays(2.5)
+    await renderWith({ as_owner: [], as_requester: [request({ owner, pickup_by })] })
+
+    expect(
+      screen.getByText(`Agree a pickup by ${formatPickupDate(pickup_by)}`)
+    ).toBeInTheDocument()
+    expect(screen.getByText('3 days left to agree a pickup')).toBeInTheDocument()
+  })
+
+  test('the owner sees the same deadline', async () => {
+    await renderWith({
+      as_owner: [request({ requester: buyer, pickup_by: inDays(0.5) })],
+      as_requester: [],
+    })
+
+    expect(screen.getByTestId('pickup-deadline')).toBeInTheDocument()
+    expect(screen.getByText('1 day left to agree a pickup')).toBeInTheDocument()
+  })
+
+  test('no deadline once a pickup is agreed or before approval', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [
+        request({ id: 'r1', owner, pickup_by: inDays(2), pickup_time: inDays(1) }),
+        request({ id: 'r2', owner, status: 'pending', pickup_by: inDays(2) }),
+      ],
+    })
+
+    expect(screen.queryByTestId('pickup-deadline')).not.toBeInTheDocument()
+  })
+
+  test('both people see "Pickup time passed" on an overdue swap', async () => {
+    await renderWith({
+      as_owner: [
+        request({ id: 'o1', requester: buyer, overdue: true, pickup_time: inDays(-2), pickup_by: inDays(-1) }),
+      ],
+      as_requester: [
+        request({ id: 'b1', owner, overdue: true, pickup_time: inDays(-2), pickup_by: inDays(-1) }),
+      ],
+    })
+
+    expect(screen.getAllByText('Pickup time passed')).toHaveLength(2)
+    expect(screen.queryByTestId('pickup-deadline')).not.toBeInTheDocument()
+    // The buyer can still finish the swap.
+    expect(screen.getByRole('button', { name: 'Got it' })).toBeInTheDocument()
+  })
+
+  test('an expired swap tells the buyer their credits are back', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, status: 'expired', expired_at: inDays(-1) })],
+    })
+
+    expect(screen.getByText('Expired')).toBeInTheDocument()
+    expect(
+      screen.getByText('This swap expired because no pickup was agreed. Your 3 credits are back.')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Got it' })).not.toBeInTheDocument()
+  })
+})

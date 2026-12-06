@@ -6,6 +6,13 @@ import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { creditsPhrase, displayName } from '@/utils/credits';
 import { declineReasonText } from '@/utils/declineReasons';
+import {
+  agreePickupByText,
+  countdownText,
+  expiredText,
+  needsPickupAgreed,
+  PICKUP_TIME_PASSED,
+} from '@/utils/pickupDeadline';
 import { useAuth } from '@/contexts/AuthContext';
 import { Check } from '@/components/icons';
 import ConfirmationModal from './ConfirmationModal';
@@ -21,7 +28,29 @@ const STATUS_LABELS = {
   declined_at_pickup: { label: 'Declined at pickup', className: 'text-err border-err' },
   rejected: { label: 'Rejected', className: 'text-err border-err' },
   cancelled: { label: 'Cancelled', className: 'text-ink-faint border-line' },
+  expired: { label: 'Expired', className: 'text-ink-faint border-line' },
 };
+
+// Pickup deadline on an approved swap: the date to agree a pickup by and how
+// long is left, or that an agreed pickup's time has passed.
+function PickupDeadline({ request }) {
+  if (request.status !== 'approved') return null;
+  if (request.overdue) {
+    return (
+      <p className="microlabel text-ink mt-3" data-testid="pickup-overdue">
+        {PICKUP_TIME_PASSED}
+      </p>
+    );
+  }
+  if (!needsPickupAgreed(request)) return null;
+  const countdown = countdownText(request.pickup_by);
+  return (
+    <div className="mt-3 border-l-2 border-ink pl-3" data-testid="pickup-deadline">
+      <p className="text-sm text-ink">{agreePickupByText(request.pickup_by)}</p>
+      {countdown && <p className="microlabel text-ink-soft mt-1">{countdown}</p>}
+    </div>
+  );
+}
 
 function StatusLabel({ status }) {
   const info = STATUS_LABELS[status] || STATUS_LABELS.pending;
@@ -386,12 +415,15 @@ export default function SwapRequests() {
                       </div>
 
                       {request.status === 'approved' ? (
-                        <p className="text-sm text-ink">
-                          {creditsPhrase(request.credits_required)}{' '}
-                          {Number(request.credits_required) === 1 ? 'is' : 'are'} reserved for you.
-                          {' '}You&apos;ll get {Number(request.credits_required) === 1 ? 'it' : 'them'} when{' '}
-                          {displayName(request.requester)} confirms.
-                        </p>
+                        <div>
+                          <p className="text-sm text-ink">
+                            {creditsPhrase(request.credits_required)}{' '}
+                            {Number(request.credits_required) === 1 ? 'is' : 'are'} reserved for you.
+                            {' '}You&apos;ll get {Number(request.credits_required) === 1 ? 'it' : 'them'} when{' '}
+                            {displayName(request.requester)} confirms.
+                          </p>
+                          <PickupDeadline request={request} />
+                        </div>
                       ) : (
                         /* Action Buttons */
                         <div className="flex gap-3">
@@ -490,6 +522,10 @@ export default function SwapRequests() {
                             Your {creditsPhrase(request.credits_required)}{' '}
                             {Number(request.credits_required) === 1 ? 'is' : 'are'} on hold until you have the item.
                           </p>
+                        )}
+                        <PickupDeadline request={request} />
+                        {request.status === 'expired' && (
+                          <p className="text-ink mt-2">{expiredText(request, false)}</p>
                         )}
                         {request.status === 'completed' && (
                           <p className="text-ok mt-2 inline-flex items-center gap-1.5">
