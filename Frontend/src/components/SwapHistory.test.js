@@ -114,4 +114,50 @@ describe('SwapHistory', () => {
       ).toBeInTheDocument()
     )
   })
+
+  const expiredSwap = {
+    id: 's9',
+    status: 'expired',
+    owner_id: 'owner_1',
+    requester_id: 'buyer_1',
+    owner: { id: 'owner_1', username: 'bob', full_name: 'Bob' },
+    requester: { id: 'buyer_1', username: 'alice', full_name: 'Alice' },
+    item: { id: '9', title: 'Olive jacket', images: [], owner_id: 'owner_1' },
+    credits_required: 3,
+    created_at: new Date().toISOString(),
+    expired_at: new Date().toISOString(),
+  }
+
+  // The signed-in user in these tests is user_1; put them on either side.
+  function renderHistoryAs(role) {
+    const { itemsAPI } = require('@/services/api')
+    const swap =
+      role === 'owner'
+        ? { ...expiredSwap, owner_id: 'user_1', item: { ...expiredSwap.item, owner_id: 'user_1' } }
+        : { ...expiredSwap, requester_id: 'user_1' }
+    itemsAPI.getSwapHistory = jest.fn().mockResolvedValueOnce([swap])
+    localStorage.setItem('token', 'fake-token')
+    localStorage.setItem('user', JSON.stringify({ id: 'user_1' }))
+    renderWithProviders(<SwapHistory />)
+  }
+
+  test('an expired swap tells the buyer their credits are back', async () => {
+    renderHistoryAs('buyer')
+    await waitFor(() =>
+      expect(
+        screen.getByText('This swap expired because no pickup was agreed. Your 3 credits are back.')
+      ).toBeInTheDocument()
+    )
+    expect(screen.getByText('Expired')).toBeInTheDocument()
+    expect(screen.queryByText('Completed')).not.toBeInTheDocument()
+  })
+
+  test('an expired swap tells the owner their item is listed again', async () => {
+    renderHistoryAs('owner')
+    await waitFor(() =>
+      expect(
+        screen.getByText('This swap expired because no pickup was agreed. Your item is listed again.')
+      ).toBeInTheDocument()
+    )
+  })
 })
