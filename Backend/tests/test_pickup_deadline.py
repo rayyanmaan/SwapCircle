@@ -477,3 +477,35 @@ def test_an_item_reserved_before_reservations_named_their_request_is_still_relea
     _run(_pickup_by(world, request_id) + timedelta(seconds=1))
 
     assert world.item_doc()["status"] == "available"
+
+
+def test_overdue_reminder_is_retried_after_the_item_lookup_fails(world):
+    request_id = _approved(world)
+    _accept_pickup(world, request_id, datetime.now() - timedelta(days=2))
+
+    with patch(
+        "services.storage_service.get_item",
+        AsyncMock(side_effect=RuntimeError("read failed")),
+    ):
+        assert _run(datetime.now())["overdue"] == []
+    assert "overdue_notified_at" not in world.swap_doc(request_id)
+
+    assert _run(datetime.now())["overdue"] == [request_id]
+    assert len(_notifications(world, "pickup_overdue")) == 1
+
+
+def test_one_failing_overdue_swap_does_not_stop_the_others(world):
+    first = _approved(world)
+    _accept_pickup(world, first, datetime.now() - timedelta(days=2))
+    world.notify_mock.side_effect = [RuntimeError("down"), {"id": "n2"}]
+    # A second overdue swap on another item.
+    from bson import ObjectId
+
+    other = dict(world.swap_doc(first), _id=ObjectId(), item_id="missing-item")
+    other.pop("overdue_notified_at", None)
+    world.db["swap_requests"].docs.append(other)
+
+    result = _run(datetime.now())
+
+    assert result["overdue"] == [str(other["_id"])]
+    assert "overdue_notified_at" not in world.swap_doc(first)

@@ -254,6 +254,46 @@ async def _expire_due_swaps(now: datetime) -> List[str]:
     return expired_ids
 
 
+async def _notify_overdue_swap(swap: Dict[str, Any], now_iso: str) -> bool:
+    """Send the buyer their one overdue reminder. Returns True if sent.
+
+    Everything that can fail before sending (the item lookup) happens before
+    the reminder is marked sent, and the mark is undone if sending fails, so
+    a failure leaves the reminder for the next run rather than losing it.
+    """
+    item = await storage_service.get_item(swap.get("item_id"))
+    item_title = (item or {}).get("title", "your item")
+
+    # Claim the reminder first, so a swap is only ever notified once.
+    claimed = await swap_service.update_swap_request_where(
+        swap["id"],
+        {"status": APPROVED, "overdue_notified_at": None},
+        {"overdue_notified_at": now_iso},
+    )
+    if not claimed:
+        return False
+    try:
+        await notification_service.create_notification(
+            user_id=swap.get("requester_id"),
+            event_type="pickup_overdue",
+            request_id=swap["id"],
+            item_id=swap.get("item_id"),
+            message=OVERDUE_TEXT.format(item=item_title),
+            metadata={
+                "item_title": item_title,
+                "other_user_id": swap.get("owner_id"),
+                "status": APPROVED,
+            },
+        )
+    except BaseException:
+        # Let the next run try again.
+        await swap_service.update_swap_request_where(
+            swap["id"], {"overdue_notified_at": now_iso}, unset_fields=["overdue_notified_at"]
+        )
+        raise
+    return True
+
+
 async def _notify_overdue_swaps(now: datetime) -> List[str]:
     now_iso = to_iso(now)
     notified = []
@@ -268,37 +308,11 @@ async def _notify_overdue_swaps(now: datetime) -> List[str]:
     for swap in due:
         if not has_accepted_pickup(swap):
             continue
-        # Claim the notification first, so a swap is only ever notified once.
-        claimed = await swap_service.update_swap_request_where(
-            swap["id"],
-            {"status": APPROVED, "overdue_notified_at": None},
-            {"overdue_notified_at": now_iso},
-        )
-        if not claimed:
-            continue
-        item = await storage_service.get_item(swap.get("item_id"))
-        item_title = (item or {}).get("title", "your item")
         try:
-            await notification_service.create_notification(
-                user_id=swap.get("requester_id"),
-                event_type="pickup_overdue",
-                request_id=swap["id"],
-                item_id=swap.get("item_id"),
-                message=OVERDUE_TEXT.format(item=item_title),
-                metadata={
-                    "item_title": item_title,
-                    "other_user_id": swap.get("owner_id"),
-                    "status": APPROVED,
-                },
-            )
+            if await _notify_overdue_swap(swap, now_iso):
+                notified.append(swap["id"])
         except Exception as exc:
-            # Let the next run try again.
-            await swap_service.update_swap_request_where(
-                swap["id"], {"overdue_notified_at": now_iso}, unset_fields=["overdue_notified_at"]
-            )
-            print(f"WARNING: overdue notification for swap {swap['id']} failed: {exc}")
-            continue
-        notified.append(swap["id"])
+            print(f"WARNING: overdue reminder for swap {swap['id']} failed: {exc}")
     return notified
 
 
