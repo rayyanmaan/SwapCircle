@@ -426,3 +426,37 @@ describe('SwapRequests pickup deadline', () => {
     expect(screen.queryByRole('button', { name: 'Got it' })).not.toBeInTheDocument()
   })
 })
+
+describe('SwapRequests agreed pickup', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  const agreed = {
+    pickup_by: '2027-01-15T14:00:00.000000',
+    pickup_time: '2027-01-14T14:00:00.000000',
+    pickup_spot: 'Library entrance',
+  }
+
+  test('both people see the agreed time and spot instead of the deadline', async () => {
+    await renderWith({
+      as_owner: [request({ id: 'o1', requester: buyer, ...agreed })],
+      as_requester: [request({ id: 'b1', owner, ...agreed })],
+    })
+
+    expect(
+      screen.getAllByText('Pickup agreed: Thu 14 Jan, 2:00 PM, Library entrance')
+    ).toHaveLength(2)
+    expect(screen.queryByTestId('pickup-deadline')).not.toBeInTheDocument()
+  })
+
+  test('an overdue agreed pickup shows both lines', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, overdue: true, ...agreed })],
+    })
+    expect(screen.getByTestId('pickup-agreed')).toBeInTheDocument()
+    expect(screen.getByText('Pickup time passed')).toBeInTheDocument()
+  })
+})
