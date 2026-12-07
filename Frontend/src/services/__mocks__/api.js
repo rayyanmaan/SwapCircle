@@ -64,6 +64,19 @@ const conversationsAPI = {
     created_at: new Date().toISOString(),
   })),
   markRead: jest.fn(async () => ({ status: 'ok', unread_count: 0 })),
+  getPickupSpots: jest.fn(async () => ({
+    spots: ['Library entrance', 'Main building lobby', 'Student center', 'Residence hall lobby'],
+  })),
+  suggestPickup: jest.fn(async (conversationId, { time, spot, note }) => ({
+    id: `msg_${Date.now()}`,
+    conversation_id: conversationId,
+    sender_id: 'user_1',
+    type: 'pickup_proposal',
+    body: `Pickup: ${spot}`,
+    pickup: { time, spot, note: note || null, status: 'suggested', proposed_by: 'user_1' },
+    created_at: new Date().toISOString(),
+  })),
+  acceptPickup: jest.fn(async () => ({ message: null, swap: null })),
 }
 
 module.exports = {

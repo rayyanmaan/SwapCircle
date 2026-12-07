@@ -123,6 +123,8 @@ def _item_summary(item: Optional[dict]) -> Optional[dict]:
         "status": item.get("status"),
         "credits": item.get("credits"),
         "image": images[0] if images else None,
+        # Pickup card: the item's university decides the pickup spots
+        "university": item.get("university"),
     }
 
 

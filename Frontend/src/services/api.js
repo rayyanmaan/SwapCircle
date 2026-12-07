@@ -1135,6 +1135,33 @@ export const conversationsAPI = {
       body: upTo ? { up_to: upTo } : {},
     });
   },
+
+  /** { spots } where students can meet, for a university or the default list. */
+  async getPickupSpots(university) {
+    const query = university ? `?university=${encodeURIComponent(university)}` : '';
+    return apiRequest(`/pickup-spots${query}`, { method: 'GET' });
+  },
+
+  /**
+   * Suggest a pickup as a card in the conversation. `time` is a local
+   * date and time ("2027-01-14T14:00"). Reuse clientMessageId on a retry.
+   */
+  async suggestPickup(conversationId, { time, spot, note }, clientMessageId) {
+    const payload = { time, spot };
+    if (note) payload.note = note;
+    if (clientMessageId) payload.client_message_id = clientMessageId;
+    return apiRequest(`/conversations/${conversationId}/pickup`, {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  /** Accept the other person's suggestion: { message, swap }. */
+  async acceptPickup(conversationId, messageId) {
+    return apiRequest(`/conversations/${conversationId}/pickup/${messageId}/accept`, {
+      method: 'POST',
+    });
+  },
 };
 
 export { apiRequest };
