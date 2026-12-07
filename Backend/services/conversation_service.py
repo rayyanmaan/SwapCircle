@@ -23,6 +23,7 @@ from pymongo.errors import DuplicateKeyError
 from database.connection import get_db
 
 MESSAGE_TYPE_TEXT = "text"
+MESSAGE_TYPE_PICKUP_PROPOSAL = "pickup_proposal"
 MESSAGE_MAX_LENGTH = 1000
 PREVIEW_LENGTH = 80
 
@@ -211,13 +212,53 @@ async def sync_conversation(conversation_id: str) -> Optional[Dict[str, Any]]:
     return _convert_id(await db["conversations"].find_one({"_id": oid}))
 
 
+async def find_message(conversation_id: str, message_id: str) -> Optional[Dict[str, Any]]:
+    """A message in this conversation, by id."""
+    oid = _oid(message_id)
+    if oid is None:
+        return None
+    message = await get_db()["messages"].find_one(
+        {"_id": oid, "conversation_id": conversation_id}
+    )
+    return _convert_id(message)
+
+
+async def find_by_client_message_id(
+    conversation_id: str, client_message_id: str
+) -> Optional[Dict[str, Any]]:
+    message = await get_db()["messages"].find_one(
+        {"conversation_id": conversation_id, "client_message_id": client_message_id}
+    )
+    return _convert_id(message)
+
+
+async def update_message_where(
+    conversation_id: str, message_id: str, conditions: Dict[str, Any], set_fields: Dict[str, Any]
+) -> bool:
+    """Change a message only if it still matches conditions (one guarded write)."""
+    oid = _oid(message_id)
+    if oid is None:
+        return False
+    result = await get_db()["messages"].update_one(
+        {"_id": oid, "conversation_id": conversation_id, **conditions}, {"$set": set_fields}
+    )
+    return result.modified_count > 0
+
+
 async def send_message(
     conversation: Dict[str, Any],
     sender_id: str,
     body: str,
     client_message_id: Optional[str] = None,
+    message_type: str = None,
+    extra_fields: Optional[Dict[str, Any]] = None,
+    message_id: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], bool]:
-    """Store a text message, then bring the inbox fields up to date.
+    """Store a message, then bring the inbox fields up to date.
+
+    Text by default; other kinds (a pickup suggestion) pass message_type and
+    their own fields, and still count for the preview and unread counts.
+    message_id, if given, becomes the message's id.
 
     Returns (message, created): created is False when this was a retry of a
     message that was already stored.
@@ -239,10 +280,13 @@ async def send_message(
         message = {
             "conversation_id": conversation["id"],
             "sender_id": sender_id,
-            "type": MESSAGE_TYPE_TEXT,
+            "type": message_type or MESSAGE_TYPE_TEXT,
             "body": body,
             "created_at": _now(),
+            **(extra_fields or {}),
         }
+        if message_id:
+            message["_id"] = _oid(message_id)
         if client_message_id:
             message["client_message_id"] = client_message_id
         try:

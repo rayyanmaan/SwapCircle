@@ -28,6 +28,7 @@ from routes.report_routes import router as reports_router
 from routes.membership_routes import router as membership_router
 from routes.university_routes import router as universities_router
 from routes.conversation_routes import router as conversations_router
+from routes.pickup_routes import router as pickup_router
 
 
 @asynccontextmanager
@@ -391,6 +392,7 @@ app.include_router(membership_router)
 app.include_router(universities_router)
 # include conversations router (item chat and inbox)
 app.include_router(conversations_router)
+app.include_router(pickup_router)
 
 # Debug: Print all registered routes on startup
 print("\n" + "=" * 80)
