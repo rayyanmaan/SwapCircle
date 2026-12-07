@@ -24,6 +24,21 @@ from database.connection import get_db
 
 MESSAGE_TYPE_TEXT = "text"
 MESSAGE_TYPE_PICKUP_PROPOSAL = "pickup_proposal"
+
+RETRY_KEY_CONFLICT = "That message id was already used. Please try again."
+
+
+class RetryKeyConflict(Exception):
+    """A client_message_id that already belongs to a different message: another
+    sender's, or another kind (a text message's key reused for a pickup)."""
+
+
+def check_retry_key(message: Dict[str, Any], sender_id: str, message_type: str) -> None:
+    """Raise RetryKeyConflict unless message is the same sender's same kind."""
+    if message.get("sender_id") != sender_id or (
+        message.get("type") or MESSAGE_TYPE_TEXT
+    ) != message_type:
+        raise RetryKeyConflict()
 MESSAGE_MAX_LENGTH = 1000
 PREVIEW_LENGTH = 80
 
@@ -261,7 +276,8 @@ async def send_message(
     message_id, if given, becomes the message's id.
 
     Returns (message, created): created is False when this was a retry of a
-    message that was already stored.
+    message that was already stored. Raises RetryKeyConflict if the
+    client_message_id belongs to another sender's message or another kind.
 
     With a client_message_id, sending the same message again (a retry after an
     error) returns the stored message instead of storing it twice, and still
@@ -298,6 +314,8 @@ async def send_message(
             message = await col.find_one(
                 {"conversation_id": conversation["id"], "client_message_id": client_message_id}
             )
+    if not created:
+        check_retry_key(message, sender_id, message_type or MESSAGE_TYPE_TEXT)
 
     await sync_conversation(conversation["id"])
     return _convert_id(message), created

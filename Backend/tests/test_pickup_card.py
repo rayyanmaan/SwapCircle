@@ -204,6 +204,127 @@ def test_a_date_without_a_time_is_rejected(setup):
     assert world.db["messages"].docs == []
 
 
+def test_a_retry_key_from_a_text_message_is_refused(setup):
+    world, request_id, conversation_id = setup
+    text = world.call(
+        "POST",
+        f"/conversations/{conversation_id}/messages",
+        "buyer",
+        json={"body": "Hello", "client_message_id": "key-1"},
+    )
+    assert text.status_code == 201
+
+    res = _suggest(world, conversation_id, _at(1), client_message_id="key-1")
+
+    assert res.status_code == 409
+    assert len(world.db["messages"].docs) == 1
+    assert "open_pickup_proposal" not in world.swap_doc(request_id)
+
+
+def test_a_text_message_cannot_reuse_a_pickup_retry_key(setup):
+    world, _, conversation_id = setup
+    assert _suggest(world, conversation_id, _at(1), client_message_id="key-1").status_code == 201
+
+    res = world.call(
+        "POST",
+        f"/conversations/{conversation_id}/messages",
+        "buyer",
+        json={"body": "Hello", "client_message_id": "key-1"},
+    )
+
+    assert res.status_code == 409
+    assert len(world.db["messages"].docs) == 1
+
+
+def test_a_retry_key_belongs_to_the_person_who_sent_it(setup):
+    world, request_id, conversation_id = setup
+    mine = _suggest(world, conversation_id, _at(1), client_message_id="key-1").json()
+
+    res = _suggest(world, conversation_id, _at(2), user="owner", client_message_id="key-1")
+
+    assert res.status_code == 409
+    assert world.swap_doc(request_id)["open_pickup_proposal"]["message_id"] == mine["id"]
+
+
+def test_a_failed_replacement_keeps_the_previous_suggestion(setup):
+    world, request_id, conversation_id = setup
+    from services import conversation_service
+
+    first = _suggest(world, conversation_id, _at(1)).json()
+    with patch.object(
+        conversation_service, "send_message", side_effect=RuntimeError("insert failed")
+    ):
+        assert _suggest(world, conversation_id, _at(2), user="owner").status_code == 500
+
+    assert world.swap_doc(request_id)["open_pickup_proposal"]["message_id"] == first["id"]
+    assert _card(world, first["id"])["pickup"]["status"] == "suggested"
+    assert _accept(world, conversation_id, first["id"]).status_code == 200
+
+
+def test_a_suggestion_stored_before_a_failure_is_finished_by_its_retry(setup):
+    """The card is stored but the swap update fails: the previous suggestion
+    stays open, and retrying with the same key makes the new one open."""
+    world, request_id, conversation_id = setup
+    from services import swap_service
+
+    first = _suggest(world, conversation_id, _at(1)).json()
+    with patch.object(
+        swap_service, "update_swap_request_where", side_effect=RuntimeError("write failed")
+    ):
+        failed = _suggest(world, conversation_id, _at(2), user="owner", client_message_id="key-2")
+    assert failed.status_code == 500
+    assert world.swap_doc(request_id)["open_pickup_proposal"]["message_id"] == first["id"]
+    assert _card(world, first["id"])["pickup"]["status"] == "suggested"
+
+    retry = _suggest(world, conversation_id, _at(2), user="owner", client_message_id="key-2")
+
+    assert retry.status_code == 201
+    second_id = retry.json()["id"]
+    assert len(world.db["messages"].docs) == 2
+    assert world.swap_doc(request_id)["open_pickup_proposal"]["message_id"] == second_id
+    assert _card(world, first["id"])["pickup"]["status"] == "replaced"
+    assert _accept(world, conversation_id, second_id, user="buyer").status_code == 200
+
+
+def test_a_late_retry_does_not_replace_a_newer_suggestion(setup):
+    """A card stored before a failure, retried only after the other person
+    suggested again: the newer suggestion stays open."""
+    world, request_id, conversation_id = setup
+    from services import swap_service
+
+    with patch.object(
+        swap_service, "update_swap_request_where", side_effect=RuntimeError("write failed")
+    ):
+        assert _suggest(world, conversation_id, _at(1), client_message_id="key-1").status_code == 500
+    stuck = world.db["messages"].docs[0]
+    stuck["created_at"] = to_iso(datetime.now() - timedelta(minutes=5))
+    newer = _suggest(world, conversation_id, _at(2), user="owner").json()
+
+    retry = _suggest(world, conversation_id, _at(1), client_message_id="key-1")
+
+    assert retry.status_code == 201
+    assert retry.json()["pickup"]["status"] == "replaced"
+    assert world.swap_doc(request_id)["open_pickup_proposal"]["message_id"] == newer["id"]
+    assert _accept(world, conversation_id, newer["id"], user="buyer").status_code == 200
+
+
+def test_a_suggestion_that_loses_the_swap_is_not_left_open(setup):
+    """The swap ends between the checks and the save: the stored card is
+    marked replaced and nothing is open."""
+    world, request_id, conversation_id = setup
+    from services import pickup_service
+
+    async def swap_ended(*args, **kwargs):
+        return False, None
+
+    with patch.object(pickup_service, "_take_open_slot", side_effect=swap_ended):
+        res = _suggest(world, conversation_id, _at(1))
+
+    assert res.status_code == 400
+    assert [m["pickup"]["status"] for m in world.db["messages"].docs] == ["replaced"]
+    assert "open_pickup_proposal" not in world.swap_doc(request_id)
+
+
 # ---- the card is a message --------------------------------------------------------------
 
 

@@ -252,6 +252,8 @@ async def send_message(
         message, created = await conversation_service.send_message(
             conversation, user_id, body.body, client_message_id=body.client_message_id
         )
+    except conversation_service.RetryKeyConflict as exc:
+        raise HTTPException(status_code=409, detail=conversation_service.RETRY_KEY_CONFLICT) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,

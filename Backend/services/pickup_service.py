@@ -16,8 +16,6 @@ status stored on each message follows it.
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
-from bson import ObjectId
-
 from config_defaults.pickup_spots import pickup_spots_for
 from database import connection
 from models.swap_request_model import SwapRequestStatus
@@ -39,6 +37,7 @@ STATUS_REPLACED = "replaced"
 
 TOO_LATE = "Pick a time within 7 days of approval."
 IN_THE_PAST = "Pick a time in the future."
+RETRY_KEY_CONFLICT = conversation_service.RETRY_KEY_CONFLICT
 NO_APPROVED_SWAP = "Pickups can only be arranged for an approved swap between you two."
 NOT_OPEN = "This suggestion was already accepted or replaced."
 
@@ -143,6 +142,79 @@ async def _take_open_slot(swap_id: str, message_id: str, proposed_by: str) -> Tu
     raise RuntimeError("Could not save the suggestion. Please try again.")
 
 
+async def _is_superseded(conversation_id: str, message: Dict[str, Any], swap: Dict[str, Any]) -> bool:
+    """Whether a newer suggestion than message is open or accepted on the swap."""
+    for other_id in (
+        (swap.get("open_pickup_proposal") or {}).get("message_id"),
+        swap.get("accepted_pickup_message_id"),
+    ):
+        if not other_id or other_id == message["id"]:
+            continue
+        other = await conversation_service.find_message(conversation_id, other_id)
+        if other and (other.get("created_at") or "") > (message.get("created_at") or ""):
+            return True
+    return False
+
+
+async def _open_suggestion(
+    conversation: Dict[str, Any], swap_id: str, message: Dict[str, Any], user_id: str
+) -> Dict[str, Any]:
+    """Make a stored card the swap's open suggestion and retire the one before it.
+
+    The card is stored first, so a failure before this point leaves the
+    previous suggestion open and acceptable. Returns the updated swap.
+    """
+    ok, previous = await _take_open_slot(swap_id, message["id"], user_id)
+    if not ok:
+        await _mark_replaced(conversation["id"], message["id"])
+        raise PickupError(400, NO_APPROVED_SWAP)
+    if previous and previous != message["id"]:
+        await _mark_replaced(conversation["id"], previous)
+    return await swap_service.get_swap_request(swap_id)
+
+
+async def _mark_replaced(conversation_id: str, message_id: str) -> None:
+    await conversation_service.update_message_where(
+        conversation_id,
+        message_id,
+        {"pickup.status": STATUS_SUGGESTED},
+        {"pickup.status": STATUS_REPLACED},
+    )
+
+
+async def _finish_retry(
+    conversation: Dict[str, Any], existing: Dict[str, Any], user_id: str, now: datetime
+) -> Tuple[Dict[str, Any], bool, Dict[str, Any]]:
+    """A retry of a suggestion that was already stored.
+
+    If an earlier try stored the card but stopped before making it the open
+    suggestion, finish that now, unless a newer suggestion has come in since.
+    Otherwise return the card as it is.
+    """
+    swap = await find_swap_for_conversation(conversation)
+    pickup = existing.get("pickup") or {}
+    unfinished = (
+        swap is not None
+        and pickup.get("status") == STATUS_SUGGESTED
+        and pickup.get("swap_id") == swap["id"]
+        and (swap.get("open_pickup_proposal") or {}).get("message_id") != existing["id"]
+        and swap.get("accepted_pickup_message_id") != existing["id"]
+    )
+    if not unfinished:
+        return existing, False, swap
+    if await _is_superseded(conversation["id"], existing, swap):
+        await _mark_replaced(conversation["id"], existing["id"])
+        return await conversation_service.find_message(conversation["id"], existing["id"]), False, swap
+
+    swap = await _approved_swap_or_error(conversation)
+    moment = parse_time(pickup.get("time"))
+    if moment is None:
+        raise PickupError(400, NOT_OPEN)
+    check_pickup_time(swap, moment, now)
+    swap = await _open_suggestion(conversation, swap["id"], existing, user_id)
+    return existing, False, swap
+
+
 async def suggest_pickup(
     conversation: Dict[str, Any],
     user_id: str,
@@ -156,52 +228,54 @@ async def suggest_pickup(
     """Suggest a pickup. Returns (message, created, swap)."""
     now = now or datetime.now()
 
-    # A retry of a suggestion that was already stored returns it as it is.
     if client_message_id:
         existing = await conversation_service.find_by_client_message_id(
             conversation["id"], client_message_id
         )
         if existing:
-            swap = await find_swap_for_conversation(conversation)
-            return existing, False, swap
+            _check_retry_key(existing, user_id)
+            return await _finish_retry(conversation, existing, user_id, now)
 
     swap = await _approved_swap_or_error(conversation)
     check_pickup_time(swap, moment, now)
     if spot not in pickup_spots_for(university):
         raise PickupError(400, "Pick a spot from the list.")
 
-    message_id = str(ObjectId())
-    ok, previous = await _take_open_slot(swap["id"], message_id, user_id)
-    if not ok:
-        raise PickupError(400, NO_APPROVED_SWAP)
-
-    message, created = await conversation_service.send_message(
-        conversation,
-        user_id,
-        f"Pickup: {pickup_line(moment, spot)}",
-        client_message_id=client_message_id,
-        message_type=conversation_service.MESSAGE_TYPE_PICKUP_PROPOSAL,
-        extra_fields={
-            "pickup": {
-                "time": to_iso(moment),
-                "spot": spot,
-                "note": note,
-                "status": STATUS_SUGGESTED,
-                "proposed_by": user_id,
-                "swap_id": swap["id"],
-            }
-        },
-        message_id=message_id,
-    )
-
-    if previous:
-        await conversation_service.update_message_where(
-            conversation["id"],
-            previous,
-            {"pickup.status": STATUS_SUGGESTED},
-            {"pickup.status": STATUS_REPLACED},
+    try:
+        message, created = await conversation_service.send_message(
+            conversation,
+            user_id,
+            f"Pickup: {pickup_line(moment, spot)}",
+            client_message_id=client_message_id,
+            message_type=conversation_service.MESSAGE_TYPE_PICKUP_PROPOSAL,
+            extra_fields={
+                "pickup": {
+                    "time": to_iso(moment),
+                    "spot": spot,
+                    "note": note,
+                    "status": STATUS_SUGGESTED,
+                    "proposed_by": user_id,
+                    "swap_id": swap["id"],
+                }
+            },
         )
-    return message, created, await swap_service.get_swap_request(swap["id"])
+    except conversation_service.RetryKeyConflict as exc:
+        raise PickupError(409, RETRY_KEY_CONFLICT) from exc
+    if not created:
+        # The same retry arrived twice at once and the other one stored it
+        return await _finish_retry(conversation, message, user_id, now)
+
+    swap = await _open_suggestion(conversation, swap["id"], message, user_id)
+    return message, created, swap
+
+
+def _check_retry_key(message: Dict[str, Any], user_id: str) -> None:
+    try:
+        conversation_service.check_retry_key(
+            message, user_id, conversation_service.MESSAGE_TYPE_PICKUP_PROPOSAL
+        )
+    except conversation_service.RetryKeyConflict as exc:
+        raise PickupError(409, RETRY_KEY_CONFLICT) from exc
 
 
 async def accept_pickup(
