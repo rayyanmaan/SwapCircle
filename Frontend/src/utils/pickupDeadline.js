@@ -22,6 +22,27 @@ export function formatPickupDate(value) {
   return `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]}`;
 }
 
+/** "Thu 14 Jan, 2:00 PM" */
+export function formatPickupTime(value) {
+  const date = value instanceof Date ? value : parseServerTime(value);
+  if (!date) return '';
+  const hours = date.getHours();
+  const hour12 = hours % 12 || 12;
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${formatPickupDate(date)}, ${hour12}:${minutes} ${hours < 12 ? 'AM' : 'PM'}`;
+}
+
+/** "Thu 14 Jan, 2:00 PM, Library entrance" */
+export function pickupLine(time, spot) {
+  return `${formatPickupTime(time)}, ${spot}`;
+}
+
+/** "Pickup agreed: Thu 14 Jan, 2:00 PM, Library entrance" once a pickup is accepted. */
+export function pickupAgreedText(swap) {
+  if (!swap?.pickup_time || !swap?.pickup_spot) return null;
+  return `Pickup agreed: ${pickupLine(swap.pickup_time, swap.pickup_spot)}`;
+}
+
 /** Whole days left, rounded up, so anything under 24 hours is 1 day. */
 export function daysLeft(pickupBy, now = new Date()) {
   const date = parseServerTime(pickupBy);
