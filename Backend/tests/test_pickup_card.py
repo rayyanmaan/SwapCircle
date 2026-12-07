@@ -190,6 +190,20 @@ def test_a_retried_suggestion_is_stored_once(setup):
     assert len(_notifications(world, "pickup_suggested")) == 1
 
 
+def test_a_date_without_a_time_is_rejected(setup):
+    world, _, conversation_id = setup
+    day = _at(1).strftime("%Y-%m-%d")
+    for value in (day, f"{day}T14"):
+        res = world.call(
+            "POST",
+            f"/conversations/{conversation_id}/pickup",
+            "buyer",
+            json={"time": value, "spot": "Library entrance"},
+        )
+        assert res.status_code == 422, value
+    assert world.db["messages"].docs == []
+
+
 # ---- the card is a message --------------------------------------------------------------
 
 

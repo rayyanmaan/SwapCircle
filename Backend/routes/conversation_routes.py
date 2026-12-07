@@ -17,6 +17,7 @@ Only the conversation's owner and buyer can read or write it; anyone else gets
 404, so the API doesn't confirm the conversation exists.
 """
 
+import re
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -54,6 +55,9 @@ class SendMessageRequest(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+_DATE_AND_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+
+
 class SuggestPickupRequest(BaseModel):
     # Date and time of the pickup, e.g. "2027-01-14T14:00" (server time)
     time: str = Field(min_length=1, max_length=40)
@@ -72,6 +76,9 @@ class SuggestPickupRequest(BaseModel):
     @field_validator("time")
     @classmethod
     def _parse_time(cls, value):
+        # A date alone would quietly become midnight: hours and minutes are required
+        if not _DATE_AND_TIME.match(value):
+            raise ValueError("time must be a date and time")
         try:
             datetime.fromisoformat(value)
         except ValueError as exc:
