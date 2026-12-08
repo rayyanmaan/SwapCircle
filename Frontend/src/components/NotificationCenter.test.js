@@ -15,6 +15,13 @@ const notifications = [
     read: false,
   },
   {
+    id: 'n3',
+    event_type: 'pickup_reminder',
+    conversation_id: 'conv_7',
+    message: 'Pickup in 1 hour at Library entrance with Bob.',
+    read: false,
+  },
+  {
     id: 'n2',
     event_type: 'swap_expired',
     message: 'Your swap for "Olive jacket" expired because no pickup was agreed.',
@@ -40,6 +47,13 @@ describe('NotificationCenter', () => {
     await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
     await userEvent.click(screen.getByText(/suggested a pickup/))
     expect(push).toHaveBeenCalledWith('/messages/conv_9')
+  })
+
+  test('a pickup reminder opens its conversation', async () => {
+    render(<NotificationCenter />)
+    await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
+    await userEvent.click(screen.getByText(/Pickup in 1 hour/))
+    expect(push).toHaveBeenCalledWith('/messages/conv_7')
   })
 
   test('other swap notifications still open the profile tab', async () => {
