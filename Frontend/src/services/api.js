@@ -594,10 +594,15 @@ export const itemsAPI = {
    * Get all items
    */
   async getItems(filters = {}) {
-    const cleaned = Object.fromEntries(
-      Object.entries(filters).filter(([, v]) => v !== null && v !== undefined && v !== '')
-    );
-    const queryParams = new URLSearchParams(cleaned).toString();
+    // Arrays (e.g. size) are sent as repeated params: ?size=M&size=L
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      const values = Array.isArray(value) ? value : [value];
+      values
+        .filter((v) => v !== null && v !== undefined && v !== '')
+        .forEach((v) => params.append(key, v));
+    });
+    const queryParams = params.toString();
     return apiRequest(`/items/${queryParams ? `?${queryParams}` : ''}`);
   },
 
