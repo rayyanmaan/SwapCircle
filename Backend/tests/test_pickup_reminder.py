@@ -141,9 +141,10 @@ def test_a_pickup_gets_two_reminders_per_person_each_once(agreed, activity_email
         "owner@example.com",
         "owner@example.com",
     ]
+    accepted = world.swap_doc(request_id)["accepted_pickup_message_id"]
     assert world.swap_doc(request_id)["reminders_sent"] == {
-        DAY_BEFORE: to_iso(pickup),
-        HOUR_BEFORE: to_iso(pickup),
+        DAY_BEFORE: accepted,
+        HOUR_BEFORE: accepted,
     }
 
 
@@ -155,8 +156,8 @@ def test_the_day_before_reminder_reads_like_the_prd(agreed, activity_email_mock)
 
     assert sent == [(request_id, DAY_BEFORE)]
     by_user = {r["user_id"]: r for r in _reminders(world)}
-    assert by_user["buyer"]["message"] == "Pickup tomorrow at 2:00 PM, Library entrance, with Owner."
-    assert by_user["owner"]["message"] == "Pickup tomorrow at 2:00 PM, Library entrance, with Buyer."
+    assert by_user["buyer"]["message"] == "Pickup tomorrow at 2:00 PM, Library entrance, with Owner, for Olive jacket."
+    assert by_user["owner"]["message"] == "Pickup tomorrow at 2:00 PM, Library entrance, with Buyer, for Olive jacket."
     for r in by_user.values():
         assert r["metadata"]["conversation_id"] == conversation_id
         assert r["metadata"]["item_title"] == "Olive jacket"
@@ -178,8 +179,8 @@ def test_the_hour_before_reminder_reads_like_the_prd(agreed, activity_email_mock
     # The day-before reminder can no longer say "tomorrow", so only this one goes out
     assert sent == [(request_id, HOUR_BEFORE)]
     by_user = {r["user_id"]: r for r in _reminders(world)}
-    assert by_user["buyer"]["message"] == "Pickup in 1 hour at Library entrance with Owner."
-    assert by_user["owner"]["message"] == "Pickup in 1 hour at Library entrance with Buyer."
+    assert by_user["buyer"]["message"] == "Pickup in 1 hour (2:00 PM) at Library entrance with Owner, for Olive jacket."
+    assert by_user["owner"]["message"] == "Pickup in 1 hour (2:00 PM) at Library entrance with Buyer, for Olive jacket."
     emails = {to: (subject, body) for to, subject, body in _emails(activity_email_mock)}
     subject, body = emails["owner@example.com"]
     assert subject == "In 1 hour: Olive jacket at Library entrance"
@@ -207,13 +208,51 @@ def test_changing_the_pickup_time_sends_reminders_for_the_new_time(agreed):
     run(run_due_reminders(_hour_before(later) + timedelta(minutes=5)))
     messages = sorted(r["message"] for r in _reminders(world) if r["user_id"] == "buyer")
     assert messages == [
-        "Pickup in 1 hour at Student center with Owner.",
-        "Pickup tomorrow at 10:00 AM, Student center, with Owner.",
+        "Pickup in 1 hour (10:00 AM) at Student center with Owner, for Olive jacket.",
+        "Pickup tomorrow at 10:00 AM, Student center, with Owner, for Olive jacket.",
     ]
+    accepted = world.swap_doc(request_id)["accepted_pickup_message_id"]
     assert world.swap_doc(request_id)["reminders_sent"] == {
-        DAY_BEFORE: to_iso(later),
-        HOUR_BEFORE: to_iso(later),
+        DAY_BEFORE: accepted,
+        HOUR_BEFORE: accepted,
     }
+
+
+def test_a_new_spot_at_the_same_time_gets_its_own_reminders(agreed):
+    world, request_id, conversation_id, pickup = agreed
+    run(run_due_reminders(_day_before(pickup) + timedelta(minutes=5)))
+    _agree(world, request_id, conversation_id, pickup, spot="Student center")
+    world.notify_mock.reset_mock()
+
+    run(run_due_reminders(_hour_before(pickup) + timedelta(minutes=5)))
+
+    assert sorted(r["message"] for r in _reminders(world)) == [
+        "Pickup in 1 hour (2:00 PM) at Student center with Buyer, for Olive jacket.",
+        "Pickup in 1 hour (2:00 PM) at Student center with Owner, for Olive jacket.",
+    ]
+
+
+def test_a_pickup_changed_while_the_job_runs_does_not_send_the_old_spot(agreed):
+    """A new spot at the same time is accepted after the job read the swap and
+    before it claimed the reminder: nothing goes out for the old spot."""
+    world, request_id, _, pickup = agreed
+    from services import swap_service
+
+    now = _hour_before(pickup) + timedelta(minutes=10)
+    real_update = swap_service.update_swap_request_where
+    changed = []
+
+    async def change_plan_first(swap_id, conditions, set_fields=None, unset_fields=None):
+        if not changed and any(k.startswith("reminder") for k in (set_fields or {})):
+            changed.append(True)
+            world.swap_doc(request_id)["pickup_spot"] = "Student center"
+        return await real_update(swap_id, conditions, set_fields, unset_fields)
+
+    with patch.object(swap_service, "update_swap_request_where", side_effect=change_plan_first):
+        run(run_due_reminders(now))
+
+    assert changed
+    assert _reminders(world) == []
 
 
 # ---- swaps that are no longer approved ----------------------------------------------------
@@ -275,6 +314,13 @@ def test_both_reminders_already_past_at_acceptance_are_skipped(agreed):
     assert _reminders(world) == []
 
 
+def test_a_reminder_due_exactly_at_acceptance_is_still_sent(agreed):
+    world, request_id, _, pickup = agreed
+    world.swap_doc(request_id)["pickup_accepted_at"] = to_iso(_hour_before(pickup))
+
+    assert run(run_due_reminders(_hour_before(pickup))) == [(request_id, HOUR_BEFORE)]
+
+
 def test_a_day_before_reminder_is_not_sent_once_the_pickup_day_starts(agreed):
     """The job didn't run in the evening (the server was down): "tomorrow"
     would be wrong the next morning, so that reminder is dropped."""
@@ -306,14 +352,70 @@ def test_a_failure_before_sending_leaves_the_reminder_for_the_next_run(agreed):
     assert len(_reminders(world)) == 2
 
 
-def test_a_failed_email_still_sends_the_in_app_reminders(agreed, activity_email_mock):
+def test_a_failed_email_is_retried_without_repeating_the_in_app_reminders(
+    agreed, activity_email_mock
+):
     world, request_id, _, pickup = agreed
+    now = _day_before(pickup) + timedelta(minutes=5)
+    activity_email_mock.reset_mock()
     activity_email_mock.side_effect = OSError("SMTP down")
 
-    sent = run(run_due_reminders(_day_before(pickup) + timedelta(minutes=5)))
-
-    assert sent == [(request_id, DAY_BEFORE)]
+    assert run(run_due_reminders(now)) == []
     assert sorted(r["user_id"] for r in _reminders(world)) == ["buyer", "owner"]
+    assert "reminders_sent" not in world.swap_doc(request_id)
+
+    activity_email_mock.side_effect = None
+    activity_email_mock.reset_mock()
+    assert run(run_due_reminders(now + timedelta(minutes=15))) == [(request_id, DAY_BEFORE)]
+    assert sorted(to for to, _, _ in _emails(activity_email_mock)) == [
+        "buyer@example.com",
+        "owner@example.com",
+    ]
+    assert len(_reminders(world)) == 2
+
+    activity_email_mock.reset_mock()
+    assert run(run_due_reminders(now + timedelta(minutes=30))) == []
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failed_in_app_reminder_is_retried_without_repeating_the_emails(
+    agreed, activity_email_mock
+):
+    world, request_id, _, pickup = agreed
+    now = _hour_before(pickup)
+    activity_email_mock.reset_mock()
+    world.notify_mock.side_effect = RuntimeError("write failed")
+
+    run(run_due_reminders(now))
+    assert len(_emails(activity_email_mock)) == 2
+
+    world.notify_mock.side_effect = None
+    world.notify_mock.return_value = {"id": "n1"}
+    world.notify_mock.reset_mock()
+    assert run(run_due_reminders(now + timedelta(minutes=15))) == [(request_id, HOUR_BEFORE)]
+
+    assert sorted(r["user_id"] for r in _reminders(world)) == ["buyer", "owner"]
+    assert len(_emails(activity_email_mock)) == 2
+
+
+def test_only_the_person_whose_reminder_failed_gets_it_again(agreed):
+    world, request_id, _, pickup = agreed
+    now = _hour_before(pickup)
+    real_notify = world.notify_mock.side_effect
+
+    async def fail_for_owner(**kwargs):
+        if kwargs["user_id"] == "owner":
+            raise RuntimeError("write failed")
+        return {"id": "n1"}
+
+    world.notify_mock.side_effect = fail_for_owner
+    run(run_due_reminders(now))
+    world.notify_mock.side_effect = real_notify
+    world.notify_mock.reset_mock()
+
+    run(run_due_reminders(now + timedelta(minutes=15)))
+
+    assert [r["user_id"] for r in _reminders(world)] == ["owner"]
 
 
 def test_two_runs_at_once_send_a_reminder_once(agreed):
