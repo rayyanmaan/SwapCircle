@@ -1,4 +1,5 @@
-"""Activity emails: tell people about new swap requests and new messages.
+"""Activity emails: tell people about new swap requests, new messages and
+upcoming pickups.
 
 One function per email. Each one is meant to run as a FastAPI background task,
 so a slow or failing email never slows down or fails the request that caused
@@ -87,6 +88,34 @@ def new_message_email(
     return subject, body
 
 
+def pickup_day_before_email(
+    item_title: str, clock: str, spot: str, other_name: str, conversation_id: str
+) -> tuple:
+    """Subject and body for the reminder at 6 PM the day before a pickup."""
+    link = f"{settings.frontend_url}/messages/{conversation_id}"
+    subject = f"Tomorrow at {clock}: picking up {item_title}"
+    body = (
+        f"Pickup tomorrow at {clock}, {spot}, with {other_name}, for {item_title}.\n"
+        f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def pickup_hour_before_email(
+    item_title: str, clock: str, spot: str, other_name: str, conversation_id: str
+) -> tuple:
+    """Subject and body for the reminder one hour before a pickup."""
+    link = f"{settings.frontend_url}/messages/{conversation_id}"
+    subject = f"In 1 hour: {item_title} at {spot}"
+    body = (
+        f"Pickup in 1 hour at {spot} with {other_name}, at {clock}, for {item_title}.\n"
+        f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
 # ---- background tasks ---------------------------------------------------------
 
 
@@ -134,4 +163,24 @@ async def send_new_message_email(
         return await _send((recipient or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("New message email failed for %s: %s", recipient_id, exc)
+        return False
+
+
+async def send_pickup_reminder_email(
+    recipient_id: str,
+    kind: str,
+    item_title: str,
+    clock: str,
+    spot: str,
+    other_name: str,
+    conversation_id: str,
+) -> bool:
+    """Email one person a pickup reminder. kind is "day_before" or "hour_before"."""
+    try:
+        build = pickup_day_before_email if kind == "day_before" else pickup_hour_before_email
+        recipient = await user_service.get_user_by_id(recipient_id)
+        subject, body = build(item_title, clock, spot, other_name, conversation_id)
+        return await _send((recipient or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Pickup reminder email failed for %s: %s", recipient_id, exc)
         return False
