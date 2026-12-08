@@ -25,13 +25,14 @@ import re
 # Note: re module removed as it's no longer needed (credits parsing moved to swap_routes)
 
 
-from fastapi import APIRouter, UploadFile, File, Body, HTTPException, status, Request
+from fastapi import APIRouter, UploadFile, File, Body, HTTPException, Query, status, Request
 from pydantic import ValidationError
 
 from models.item_model import ItemCreate, ItemOut, ItemUpdate
 from services import storage_service
 from services import image_service, auth_service, credit_service, swap_service
 from services.user_service import get_user_by_id
+from config_defaults.sizes import listing_size_error
 from config_defaults.credit_config import (
     CASH_LISTING_TYPES,
     CREDITS_PER_UPLOAD,
@@ -192,6 +193,10 @@ async def create_item(
     # Using centralized auth helper to avoid code duplication (#cs162-separationofconcerns)
     owner_id = auth_service.get_user_id_from_request(request)
 
+    size_error = listing_size_error(item.category, item.size)
+    if size_error:
+        raise HTTPException(status_code=422, detail=size_error)
+
     # Tier-based enforcement: cash listings + listing cap
     owner = await get_user_by_id(owner_id)
     if not owner:
@@ -306,6 +311,7 @@ async def list_items(
     university: Optional[str] = None,
     campus: Optional[str] = None,
     campuses: Optional[str] = None,  # comma-separated list for $in match
+    size: Optional[List[str]] = Query(None),  # repeat for more than one size
 ):
     """
     List items with optional filtering.
@@ -327,6 +333,9 @@ async def list_items(
         query["status"] = status
     if university:
         query["university"] = university
+    sizes = [v for v in (size or []) if v]
+    if sizes:
+        query["size"] = {"$in": sizes}
 
     # campuses=$in filter (comma-separated campus names from radius browse)
     if campuses:
@@ -608,6 +617,13 @@ async def update_item(
             it["money_price"] = None
     if "money_price" in patch_data:
         it["money_price"] = patch_data.get("money_price")
+
+    # A listing's size must come from its category's list. Items the size
+    # migration set to "Other" must pick a listed size on their next edit.
+    if "category" in patch_data or "size" in patch_data:
+        size_error = listing_size_error(it.get("category"), it.get("size"))
+        if size_error:
+            raise HTTPException(status_code=422, detail=size_error)
 
     # Handle image updates: keep only specified existing images + add new ones
     if "keepImageIds" in patch_data:
