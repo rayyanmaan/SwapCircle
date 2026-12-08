@@ -6,6 +6,7 @@ from fastapi import Query
 from services import storage_service
 from services import user_service, auth_service, image_service
 from models.user_model import UserOut
+from config_defaults.sizes import normalize_user_sizes, user_sizes_error
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -204,6 +205,7 @@ async def get_user(user_id: str, request: Request):
         full_name=user.get("full_name", ""),
         location=user.get("location"),
         credits=credits_to_show,
+        sizes=user.get("sizes") if is_own_profile else None,
         email_verified=user.get("email_verified", False),
         bio=user.get("bio"),
         profile_pic=user.get("profile_pic"),
@@ -296,8 +298,18 @@ async def patch_user(user_id: str, request: Request):
         "campus_lat",
         "campus_lng",
         "onboarding_complete",
+        "sizes",
     }
     updates = {k: v for k, v in body.items() if k in allowed_fields}
+
+    if "sizes" in updates:
+        sizes_error = user_sizes_error(updates["sizes"])
+        if sizes_error:
+            raise HTTPException(
+                status_code=422,
+                detail=sizes_error,
+            )
+        updates["sizes"] = normalize_user_sizes(updates["sizes"])
 
     if not updates:
         raise HTTPException(
@@ -357,6 +369,7 @@ async def patch_user(user_id: str, request: Request):
             linkedin_url=updated_user.get("linkedin_url"),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
+            sizes=updated_user.get("sizes"),
         )
     except Exception as e:
         raise HTTPException(

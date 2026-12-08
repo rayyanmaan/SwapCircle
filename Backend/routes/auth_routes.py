@@ -69,6 +69,7 @@ def _user_to_out(user: Dict) -> UserOut:
         campus=user.get("campus"),
         campus_lat=user.get("campus_lat"),
         campus_lng=user.get("campus_lng"),
+        sizes=user.get("sizes"),
     )
 
 
@@ -228,6 +229,7 @@ async def me(request: Request) -> Dict:
         "facebook_url": user.get("facebook_url"),
         "twitter_handle": user.get("twitter_handle"),
         "linkedin_url": user.get("linkedin_url"),
+        "sizes": user.get("sizes"),
         # Credit hold: credits taken for pending/approved requests, not yet paid out
         "held_credits": await swap_service.get_held_credits(user["id"]),
     }

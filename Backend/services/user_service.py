@@ -187,6 +187,7 @@ async def update_user(
         "campus_lat",
         "campus_lng",
         "onboarding_complete",
+        "sizes",
         # Membership (set only by membership routes, never by profile edits)
         "membership_tier",
         "membership_bonus_last_granted",
