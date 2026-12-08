@@ -16,3 +16,4 @@ firebase-admin>=6.0.0,<7.0.0
 google-api-core>=2.14.0,<2.20.0
 python-multipart
 rapidfuzz>=3.0.0
+apscheduler>=3.10,<4   # AsyncIOScheduler for the 15-minute pickup job

@@ -44,6 +44,7 @@ if PYDANTIC_V2:
             smtp_from_email: str = ""
             frontend_url: str = "http://localhost:3000"
             auth_cookie_domain: Optional[str] = None
+            scheduler_enabled: bool = True
 
             model_config = ConfigDict(
                 env_file=[".env.local", ".env"],
@@ -69,6 +70,7 @@ if PYDANTIC_V2:
             smtp_from_email: str = ""
             frontend_url: str = "http://localhost:3000"
             auth_cookie_domain: Optional[str] = None
+            scheduler_enabled: bool = True
 
             class Config:
                 env_file = [".env.local", ".env"]
@@ -93,6 +95,7 @@ else:
         smtp_from_email: str = ""
         frontend_url: str = "http://localhost:3000"
         auth_cookie_domain: Optional[str] = None
+        scheduler_enabled: bool = True
 
         class Config:
             env_file = [".env.local", ".env"]
