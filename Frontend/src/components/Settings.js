@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
 import { userAPI, itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
-import { TIER_SWAPPER, TIER_CURATOR, TIER_CIRCLE } from '@/config/constants';
+import { TIER_SWAPPER, TIER_CURATOR, TIER_CIRCLE, SIZE_GROUPS } from '@/config/constants';
 import ImageUploadModal from './ImageUploadModal';
 import ConfirmationModal from './ConfirmationModal';
 import { Swap, Bookmark, Diamond, Garment } from '@/components/icons';
@@ -29,6 +29,7 @@ export default function Settings() {
     twitter_handle: '',
     linkedin_url: '',
   });
+  const [mySizes, setMySizes] = useState({ tops: '', bottoms: '', shoes: '' });
 
   // University / campus search state
   const [uniQuery, setUniQuery] = useState('');
@@ -94,6 +95,12 @@ export default function Settings() {
           facebook_url: userData.facebook_url || '',
           twitter_handle: userData.twitter_handle || '',
           linkedin_url: userData.linkedin_url || '',
+        });
+
+        setMySizes({
+          tops: userData.sizes?.tops || '',
+          bottoms: userData.sizes?.bottoms || '',
+          shoes: userData.sizes?.shoes || '',
         });
 
         // Pre-fill university / campus from profile
@@ -346,6 +353,11 @@ export default function Settings() {
         campus_lat: selectedUniversity?.lat ?? null,
         campus_lng: selectedUniversity?.lng ?? null,
         onboarding_complete: true,
+        sizes: {
+          tops: mySizes.tops || null,
+          bottoms: mySizes.bottoms || null,
+          shoes: mySizes.shoes || null,
+        },
       };
 
       // Single PATCH — updates AuthContext, localStorage, and backend atomically
@@ -784,6 +796,39 @@ export default function Settings() {
                 placeholder="https://linkedin.com/in/username"
               />
             </div>
+          </div>
+        </div>
+
+        {/* My sizes Section */}
+        <div className="bg-surface border border-line rounded-[20px] p-6 md:p-8" data-testid="my-sizes-settings">
+          <h2 className="text-2xl mb-1">My sizes</h2>
+          <p className="text-sm text-ink-soft mb-4">Used for the My sizes filter in browse.</p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              { key: 'tops', label: 'Tops', hint: 'Tops, dresses, jackets and sweaters' },
+              { key: 'bottoms', label: 'Bottoms', hint: null },
+              { key: 'shoes', label: 'Shoes', hint: null },
+            ].map(({ key, label, hint }) => (
+              <div key={key}>
+                <label htmlFor={`my-size-${key}`} className="microlabel block text-ink-soft mb-2">
+                  {label}
+                </label>
+                <select
+                  id={`my-size-${key}`}
+                  value={mySizes[key]}
+                  onChange={(e) => setMySizes({ ...mySizes, [key]: e.target.value })}
+                  className="input-swapcircle"
+                >
+                  <option value="">Not set</option>
+                  {SIZE_GROUPS[key].map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+                {hint && <p className="text-xs text-ink-faint mt-1">{hint}</p>}
+              </div>
+            ))}
           </div>
         </div>
 
