@@ -86,4 +86,62 @@ describe('Browse sizes', () => {
       expect(itemsAPI.getItems).toHaveBeenLastCalledWith({ size: ['XS'] })
     )
   })
+
+  test('a late response for a deselected size does not replace newer results', async () => {
+    mockUser = null
+    const { itemsAPI } = require('@/services/api')
+    itemsAPI.getUniversities = jest.fn().mockResolvedValue([])
+    const pending = {}
+    itemsAPI.getItems = jest.fn((params) => {
+      const key = (params.size || []).join(',') || 'all'
+      if (key === 'all') return Promise.resolve(items)
+      return new Promise((resolve, reject) => { pending[key] = { resolve, reject } })
+    })
+    render(<BrowsePage />)
+    await screen.findByText('Medium tee')
+    const box = (label) =>
+      [...screen.getByTestId('size-filter').querySelectorAll('label')].find((l) => l.textContent.trim() === label)
+
+    await userEvent.click(box('S'))
+    await waitFor(() => expect(pending.S).toBeDefined())
+    await userEvent.click(box('S'))
+    await userEvent.click(box('M'))
+    await waitFor(() => expect(pending.M).toBeDefined())
+
+    pending.M.resolve([items[0]])
+    await screen.findByText('Medium tee')
+    expect(screen.queryByText('Large jacket')).not.toBeInTheDocument()
+
+    pending.S.resolve([item('s1', 'Small shirt', 'Tops', 'S')])
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.queryByText('Small shirt')).not.toBeInTheDocument()
+    expect(screen.getByText('Medium tee')).toBeInTheDocument()
+  })
+
+  test('a late error for a deselected size is ignored', async () => {
+    mockUser = null
+    const { itemsAPI } = require('@/services/api')
+    itemsAPI.getUniversities = jest.fn().mockResolvedValue([])
+    const pending = {}
+    itemsAPI.getItems = jest.fn((params) => {
+      const key = (params.size || []).join(',') || 'all'
+      if (key === 'all') return Promise.resolve(items)
+      return new Promise((resolve, reject) => { pending[key] = { resolve, reject } })
+    })
+    render(<BrowsePage />)
+    await screen.findByText('Medium tee')
+    const box = (label) =>
+      [...screen.getByTestId('size-filter').querySelectorAll('label')].find((l) => l.textContent.trim() === label)
+    await userEvent.click(box('S'))
+    await waitFor(() => expect(pending.S).toBeDefined())
+    await userEvent.click(box('S'))
+    await userEvent.click(box('M'))
+    await waitFor(() => expect(pending.M).toBeDefined())
+    pending.M.resolve([items[0]])
+    await screen.findByText('Medium tee')
+    pending.S.reject(new Error('Network down'))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.queryByText('Network down')).not.toBeInTheDocument()
+    expect(screen.getByText('Medium tee')).toBeInTheDocument()
+  })
 })

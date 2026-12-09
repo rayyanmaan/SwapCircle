@@ -176,6 +176,9 @@ export default function BrowsePage() {
   // ── Item fetching ────────────────────────────────────────────────────────
 
   useEffect(() => {
+    // A newer fetch (e.g. after another size is ticked) supersedes this one;
+    // its late result, error or loading state must not overwrite the newer one.
+    let superseded = false;
     const fetchItems = async () => {
       try {
         setLoading(true);
@@ -189,14 +192,19 @@ export default function BrowsePage() {
         }
         if (sizeKey) params.size = sizeKey.split('|');
         const data = await itemsAPI.getItems(params);
+        if (superseded) return;
         setListings(Array.isArray(data) ? data : []);
       } catch (err) {
+        if (superseded) return;
         setError(err.message || 'Failed to load items');
       } finally {
-        setLoading(false);
+        if (!superseded) setLoading(false);
       }
     };
     fetchItems();
+    return () => {
+      superseded = true;
+    };
   }, [universityFilter, campusFilter, radiusMode, nearbyCampuses, sizeKey]);
 
   // ── Client-side filter + sort ────────────────────────────────────────────
