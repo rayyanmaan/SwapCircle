@@ -56,6 +56,11 @@ export default function NotificationCenter() {
       router.push(`/messages/${notification.conversation_id}`);
       return;
     }
+    // Size migration notices open the item's edit page to pick a listed size.
+    if (notification.event_type === 'size_update_needed' && notification.item_id) {
+      router.push(`/product/${notification.item_id}/edit`);
+      return;
+    }
     const tab = getProfileTabForEvent(notification.event_type);
     router.push(`/profile?tab=${tab}`);
   };
