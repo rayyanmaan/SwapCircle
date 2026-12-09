@@ -399,7 +399,9 @@ async def approve_swap(
 @router.post(
     "/items/{item_id}/requests/{request_id}/reject", status_code=status.HTTP_200_OK
 )
-async def reject_swap(item_id: str, request_id: str, request: Request):
+async def reject_swap(
+    item_id: str, request_id: str, request: Request, background_tasks: BackgroundTasks
+):
     """Reject a swap request. Only the item owner can reject."""
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
@@ -461,6 +463,15 @@ async def reject_swap(item_id: str, request_id: str, request: Request):
         raise HTTPException(
             status_code=500, detail="Could not refund the credits. Please try again."
         ) from exc
+
+    # Email the buyer after the response, now the decline and refund are saved.
+    background_tasks.add_task(
+        activity_emails.send_request_declined_email,
+        buyer_id=requester_id,
+        owner_id=item_owner_id,
+        item_title=it.get("title") or "your item",
+        credits=credits_required,
+    )
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)

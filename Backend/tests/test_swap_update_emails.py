@@ -96,3 +96,58 @@ def test_a_failing_approved_email_does_not_change_the_response_or_swap(world, ac
     assert res.json()["status"] == "approved"
     assert world.swap_doc(request_id)["status"] == "approved"
     activity_email_mock.assert_called_once()
+
+
+# ---- 2. request declined -------------------------------------------------------
+
+
+def _reject(world, request_id, user="owner"):
+    return world.call(
+        "POST", f"/swaps/items/{world.item_id}/requests/{request_id}/reject", user
+    )
+
+
+def test_declined_email_text():
+    subject, body = activity_emails.request_declined_email("Owner", "Olive jacket", 3.0)
+    assert subject == "Your request for Olive jacket was declined"
+    assert "Owner declined your request for Olive jacket. Your 3 credits are back." in body
+    assert "/profile?tab=history" in body
+    assert body.endswith(FOOTER)
+
+
+def test_declining_a_request_emails_the_buyer_once(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+
+    assert _reject(world, request_id).status_code == 200
+    assert _reject(world, request_id).status_code == 400
+
+    [(to, subject, _)] = _emails(activity_email_mock)
+    assert to == "buyer@example.com"
+    assert subject == "Your request for Olive jacket was declined"
+
+
+def test_someone_else_cannot_decline_and_nobody_is_emailed(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+
+    assert _reject(world, request_id, user="buyer").status_code == 403
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failed_refund_sends_no_declined_email(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+    world.refund_mock.side_effect = RuntimeError("ledger down")
+
+    assert _reject(world, request_id).status_code == 500
+    assert world.swap_doc(request_id)["status"] == "pending"
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failing_declined_email_does_not_change_the_response_or_swap(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+    activity_email_mock.side_effect = OSError("SMTP down")
+
+    res = _reject(world, request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "rejected"
+    assert world.balances["buyer"] == 10.0

@@ -145,6 +145,18 @@ def request_approved_email(owner_name: str, item_title: str, credits, link: str)
     return subject, body
 
 
+def request_declined_email(owner_name: str, item_title: str, credits) -> tuple:
+    """Subject and body telling the buyer the owner declined their request."""
+    subject = f"Your request for {item_title} was declined"
+    body = (
+        f"{owner_name} declined your request for {item_title}. "
+        f"Your {_credits_phrase(credits)} {_are(credits)} back.\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
 # ---- background tasks ---------------------------------------------------------
 
 
@@ -232,4 +244,18 @@ async def send_request_approved_email(
         return await _send((buyer or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Request approved email failed for buyer %s: %s", buyer_id, exc)
+        return False
+
+
+async def send_request_declined_email(
+    buyer_id: str, owner_id: str, item_title: str, credits
+) -> bool:
+    """Email the buyer that the owner declined their request."""
+    try:
+        buyer = await user_service.get_user_by_id(buyer_id)
+        owner = await user_service.get_user_by_id(owner_id)
+        subject, body = request_declined_email(_name(owner), item_title, credits)
+        return await _send((buyer or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Request declined email failed for buyer %s: %s", buyer_id, exc)
         return False
