@@ -1,9 +1,13 @@
 """Swap update emails: the person who needs to know hears about each change
 to their swap, once, after the change is saved."""
 
+import asyncio
+from datetime import datetime, timedelta
+
 import pytest
 
 from services import activity_emails
+from services.pickup_deadline_service import run_pickup_deadlines, to_iso
 from tests.swap_world import SwapWorld
 
 FOOTER = "You're getting this because you have a SwapCircle account."
@@ -263,3 +267,102 @@ def test_a_failing_decline_email_does_not_change_the_response_or_swap(world, act
     assert world.swap_doc(request_id)["status"] == "declined_at_pickup"
     assert world.swap_doc(request_id)["decline_settled"] is True
     assert world.balances["buyer"] == 10.0
+
+
+# ---- 5. swap expired -----------------------------------------------------------
+
+
+def _past_deadline(world, request_id):
+    world.swap_doc(request_id)["pickup_by"] = to_iso(datetime.now() - timedelta(minutes=1))
+
+
+def _run_deadlines(now=None):
+    return asyncio.run(run_pickup_deadlines(now or datetime.now()))
+
+
+def test_expired_email_text():
+    subject, buyer_body = activity_emails.swap_expired_email("Olive jacket", False, 3.0)
+    _, owner_body = activity_emails.swap_expired_email("Olive jacket", True)
+    assert subject == "Your swap for Olive jacket expired"
+    assert "Your 3 credits are back." in buyer_body
+    assert "listed again" not in buyer_body
+    assert "Your item is listed again." in owner_body
+    assert "credits" not in owner_body
+    assert "/profile?tab=history" in buyer_body and buyer_body.endswith(FOOTER)
+
+
+def test_expiry_emails_buyer_and_owner_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+
+    _run_deadlines()
+    _run_deadlines()
+
+    emails = _emails(activity_email_mock)
+    assert sorted(e[0] for e in emails) == ["buyer@example.com", "owner@example.com"]
+    assert {e[1] for e in emails} == {"Your swap for Olive jacket expired"}
+    by_to = {e[0]: e[2] for e in emails}
+    assert "Your 3 credits are back." in by_to["buyer@example.com"]
+    assert "Your item is listed again." in by_to["owner@example.com"]
+
+
+def test_two_deadline_runs_at_once_email_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+    now = datetime.now()
+
+    async def both():
+        await asyncio.gather(run_pickup_deadlines(now), run_pickup_deadlines(now))
+
+    asyncio.run(both())
+    assert len(_emails(activity_email_mock)) == 2
+
+
+def test_listing_swaps_runs_expiry_and_emails_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+
+    world.call("GET", "/swaps/requests", "buyer")
+    world.call("GET", "/swaps/history", "owner")
+
+    assert len(_emails(activity_email_mock)) == 2
+
+
+def test_an_expiry_whose_refund_failed_emails_when_it_settles(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+    world.refund_mock.side_effect = [RuntimeError("ledger down"), None]
+
+    _run_deadlines()
+    activity_email_mock.assert_not_called()
+
+    _run_deadlines()
+    _run_deadlines()
+    assert len(_emails(activity_email_mock)) == 2
+
+
+def test_no_expired_email_before_the_deadline_or_with_an_agreed_pickup(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _run_deadlines()  # deadline not passed
+    swap = world.swap_doc(request_id)
+    swap["pickup_time"] = to_iso(datetime.now() - timedelta(days=2))
+    _past_deadline(world, request_id)
+    _run_deadlines()  # overdue agreed pickup: stays approved, no expiry
+
+    assert world.swap_doc(request_id)["status"] == "approved"
+    expired = [e for e in _emails(activity_email_mock) if "expired" in e[1]]
+    assert expired == []
+
+
+def test_a_failing_expired_email_still_settles_the_expiry(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+    activity_email_mock.side_effect = OSError("SMTP down")
+
+    _run_deadlines()
+
+    swap = world.swap_doc(request_id)
+    assert swap["status"] == "expired"
+    assert swap["expiry_settled"] is True
+    assert world.balances["buyer"] == 10.0
+    assert world.item_doc()["status"] == "available"

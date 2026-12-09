@@ -24,7 +24,13 @@ from typing import Any, Dict, List, Optional
 
 from database import connection
 from models.swap_request_model import SwapRequestStatus
-from services import credit_service, notification_service, storage_service, swap_service
+from services import (
+    activity_emails,
+    credit_service,
+    notification_service,
+    storage_service,
+    swap_service,
+)
 from utils.constants import TRANSACTION_TYPE_CREDIT_ADD
 
 # The deadline rule's windows.
@@ -219,6 +225,14 @@ async def _settle_expiry(swap: Dict[str, Any], now: datetime) -> bool:
             )
         except Exception as exc:
             print(f"WARNING: swap {request_id} expired but notification failed: {exc}")
+
+    # 4. Email both people, once, from the same call. The expiry is already
+    #    saved and settled; the email functions log failures and never raise.
+    await activity_emails.send_swap_expired_email(
+        buyer_id, item_title, is_owner=False, credits=credits_required
+    )
+    if owner_id:
+        await activity_emails.send_swap_expired_email(owner_id, item_title, is_owner=True)
     return True
 
 

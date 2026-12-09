@@ -184,6 +184,23 @@ def declined_at_pickup_email(
     return subject, body
 
 
+def swap_expired_email(item_title: str, is_owner: bool, credits=None) -> tuple:
+    """Subject and body telling one person their swap expired."""
+    subject = f"Your swap for {item_title} expired"
+    outcome = (
+        "Your item is listed again."
+        if is_owner
+        else f"Your {_credits_phrase(credits)} {_are(credits)} back."
+    )
+    body = (
+        f"Your swap for {item_title} expired because no pickup was agreed in time. "
+        f"{outcome}\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
 # ---- background tasks ---------------------------------------------------------
 
 
@@ -317,4 +334,18 @@ async def send_declined_at_pickup_email(
         return await _send((owner or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Declined at pickup email failed for owner %s: %s", owner_id, exc)
+        return False
+
+
+async def send_swap_expired_email(
+    recipient_id: str, item_title: str, is_owner: bool, credits=None
+) -> bool:
+    """Email the buyer (credits back) or the owner (item listed again) that
+    their swap expired."""
+    try:
+        recipient = await user_service.get_user_by_id(recipient_id)
+        subject, body = swap_expired_email(item_title, is_owner, credits)
+        return await _send((recipient or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Swap expired email failed for %s: %s", recipient_id, exc)
         return False
