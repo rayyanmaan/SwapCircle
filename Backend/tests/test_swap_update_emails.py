@@ -151,3 +151,54 @@ def test_a_failing_declined_email_does_not_change_the_response_or_swap(world, ac
     assert res.status_code == 200
     assert world.swap_doc(request_id)["status"] == "rejected"
     assert world.balances["buyer"] == 10.0
+
+
+# ---- 3. Got it, credits released -------------------------------------------------
+
+
+def test_credits_released_email_text():
+    subject, body = activity_emails.credits_released_email("Buyer", "Olive jacket", 3.0)
+    assert subject == "You received 3 credits for Olive jacket"
+    assert "Buyer tapped Got it for Olive jacket, so the 3 credits are now yours." in body
+    assert "/profile?tab=history" in body
+    one_subject, _ = activity_emails.credits_released_email("Buyer", "Tee", 1)
+    assert one_subject == "You received 1 credit for Tee"
+
+
+def test_got_it_emails_the_owner_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+
+    assert world.confirm(request_id).status_code == 200
+    assert world.confirm(request_id).status_code == 400
+
+    [(to, subject, _)] = _emails(activity_email_mock)
+    assert to == "owner@example.com"
+    assert subject == "You received 3 credits for Olive jacket"
+
+
+def test_only_the_buyer_can_confirm_and_nobody_is_emailed_otherwise(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+
+    assert world.confirm(request_id, user="owner").status_code == 403
+    assert world.confirm(request_id, user="third").status_code == 403
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failed_payment_sends_no_credits_email(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    world.add_credits_mock.side_effect = RuntimeError("ledger down")
+
+    assert world.confirm(request_id).status_code == 500
+    assert world.swap_doc(request_id)["status"] == "approved"
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failing_credits_email_does_not_change_the_response_or_swap(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    activity_email_mock.side_effect = OSError("SMTP down")
+
+    res = world.confirm(request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "completed"
+    assert world.balances["owner"] == 13.0

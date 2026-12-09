@@ -604,7 +604,9 @@ async def cancel_swap(item_id: str, request: Request):
 
 
 @router.post("/requests/{request_id}/confirm", status_code=status.HTTP_200_OK)
-async def confirm_swap(request_id: str, request: Request):
+async def confirm_swap(
+    request_id: str, request: Request, background_tasks: BackgroundTasks
+):
     """Buyer confirms they have the item ("Got it").
 
     Pays the owner the held credits, marks the request completed and the item
@@ -683,6 +685,15 @@ async def confirm_swap(request_id: str, request: Request):
         raise HTTPException(
             status_code=500, detail="Could not complete the swap. Please try again."
         ) from exc
+
+    # Email the owner after the response, now the swap is completed and paid.
+    background_tasks.add_task(
+        activity_emails.send_credits_released_email,
+        owner_id=owner_id,
+        buyer_id=user_id,
+        item_title=item_title,
+        credits=credits_required,
+    )
 
     # The swap is done and paid; a failed notification must not report an error.
     try:

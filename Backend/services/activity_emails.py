@@ -157,6 +157,18 @@ def request_declined_email(owner_name: str, item_title: str, credits) -> tuple:
     return subject, body
 
 
+def credits_released_email(buyer_name: str, item_title: str, credits) -> tuple:
+    """Subject and body telling the owner the buyer tapped Got it."""
+    subject = f"You received {_credits_phrase(credits)} for {item_title}"
+    body = (
+        f"{buyer_name} tapped Got it for {item_title}, so the "
+        f"{_credits_phrase(credits)} {_are(credits)} now yours.\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
 # ---- background tasks ---------------------------------------------------------
 
 
@@ -258,4 +270,18 @@ async def send_request_declined_email(
         return await _send((buyer or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Request declined email failed for buyer %s: %s", buyer_id, exc)
+        return False
+
+
+async def send_credits_released_email(
+    owner_id: str, buyer_id: str, item_title: str, credits
+) -> bool:
+    """Email the owner that the buyer tapped Got it and the credits are theirs."""
+    try:
+        owner = await user_service.get_user_by_id(owner_id)
+        buyer = await user_service.get_user_by_id(buyer_id)
+        subject, body = credits_released_email(_name(buyer), item_title, credits)
+        return await _send((owner or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Credits released email failed for owner %s: %s", owner_id, exc)
         return False
