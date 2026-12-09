@@ -150,24 +150,52 @@ def test_migration_does_not_overwrite_a_size_changed_meanwhile():
     assert o2[0]["message"] == "Please update the size on Chinos so buyers can find it."
 
 
-def test_migration_retries_a_failed_notification_on_the_next_run():
+@pytest.mark.parametrize("error", [RuntimeError("database unavailable"), asyncio.CancelledError()])
+def test_migration_recovers_when_stopped_before_writing_the_notice(error):
     db = _migration_db()
     notes = db["notifications"]
-    real_insert = notes.insert_one
+    real_write = notes.find_one_and_update
     calls = {"n": 0}
 
-    async def flaky_insert(doc, *args, **kwargs):
+    async def failing_write(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("database unavailable")
-        return await real_insert(doc, *args, **kwargs)
+            raise error
+        return await real_write(*args, **kwargs)
 
-    notes.insert_one = flaky_insert
-    with pytest.raises(RuntimeError):
+    notes.find_one_and_update = failing_write
+    with pytest.raises(type(error)):
         asyncio.run(migrate(db, now=NOW))
     asyncio.run(migrate(db, now=NOW))
-    owners = sorted(n["user_id"] for n in notes.docs)
-    assert owners == ["o2", "o3"]
+    assert sorted(n["user_id"] for n in notes.docs) == ["o2", "o3"]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("database unavailable"), asyncio.CancelledError()])
+def test_migration_recovers_when_stopped_after_the_notice_before_marking(error):
+    """The notice is written, then the run stops before the items are marked.
+    The next run reuses that notice: no owner is skipped, none notified twice."""
+    db = _migration_db()
+    items = db["items"]
+    real_update = items.update_one
+    stopped = {"done": False}
+
+    async def stop_on_first_mark(query, update, *args, **kwargs):
+        marking = "size_other_notified_at" in update.get("$set", {})
+        if marking and not stopped["done"]:
+            stopped["done"] = True
+            raise error
+        return await real_update(query, update, *args, **kwargs)
+
+    items.update_one = stop_on_first_mark
+    with pytest.raises(type(error)):
+        asyncio.run(migrate(db, now=NOW))
+    assert len(db["notifications"].docs) == 1  # written, items not yet marked
+    asyncio.run(migrate(db, now=NOW))
+    assert sorted(n["user_id"] for n in db["notifications"].docs) == ["o2", "o3"]
+    pending = [d for d in items.docs if d["size"] == OTHER_SIZE]
+    assert all("size_other_notified_at" in d for d in pending)
+    asyncio.run(migrate(db, now=NOW))
+    assert len(db["notifications"].docs) == 2
 
 
 def test_migration_notifies_owner_whose_item_was_fixed_before_notice():

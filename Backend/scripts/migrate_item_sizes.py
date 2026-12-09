@@ -12,8 +12,10 @@ to "Other". The item is marked `size_migrated` and the original text is
 kept in `size_migrated_from`.
 
 Each owner with items newly set to "Other" gets one in-app notification
-asking them to update the size. The notification is recorded on the items
-(`size_other_notified_at`), so it is sent once.
+asking them to update the size. The notification is written first, keyed on
+the owner and items (`migration_key`), then the items are marked
+`size_other_notified_at`. A run stopped between the two finds the same
+notification on the next run instead of sending another or none.
 
 Safe to run twice: an item already on its list, or already migrated to
 "Other", is left alone, each update is guarded on the size it read, and
@@ -81,6 +83,11 @@ def notification_text(titles: List[str]) -> str:
     else:
         joined = ", ".join(names[:-1]) + " and " + names[-1]
     return f"Please update the size on {joined} so buyers can find it."
+
+
+def notification_key(owner_id: str, item_ids: List[str]) -> str:
+    """Same owner and items -> same key, so a rerun never sends the notice twice."""
+    return f"{EVENT_TYPE}:{owner_id}:{','.join(sorted(item_ids))}"
 
 
 def _needs_mapping(item: Dict[str, Any]) -> bool:
@@ -153,54 +160,39 @@ async def migrate(db, dry_run: bool = False, now: Optional[datetime] = None) -> 
 
     notified: List[Dict[str, Any]] = []
     for owner_id, owner_items in by_owner.items():
-        if not dry_run:
-            owner_items = await _claim_items(items, owner_items, now)
-            if not owner_items:
-                continue
+        owner_items = sorted(owner_items, key=lambda it: str(it["_id"]))
         titles = [it.get("title") for it in owner_items]
         message = notification_text(titles)
         notified.append({"owner_id": owner_id, "items": len(owner_items), "message": message})
         if dry_run:
             continue
-        try:
-            await db["notifications"].insert_one(
-                {
+        # The notice is written first, keyed on the owner and these items, so
+        # a run that stops before marking the items finds and reuses it.
+        item_ids = [str(it["_id"]) for it in owner_items]
+        key = notification_key(owner_id, item_ids)
+        await db["notifications"].find_one_and_update(
+            {"migration_key": key},
+            {
+                "$setOnInsert": {
                     "user_id": owner_id,
                     "event_type": EVENT_TYPE,
                     "request_id": None,
-                    "item_id": str(owner_items[0]["_id"]),
-                    "item_ids": [str(it["_id"]) for it in owner_items],
+                    "item_id": item_ids[0],
+                    "item_ids": item_ids,
                     "message": message,
                     "read": False,
                     "created_at": now.isoformat(),
                 }
+            },
+            upsert=True,
+        )
+        for it in owner_items:
+            await items.update_one(
+                {"_id": it["_id"], "size_other_notified_at": {"$exists": False}},
+                {"$set": {"size_other_notified_at": now.isoformat()}},
             )
-        except Exception:
-            # Give the items back so the next run notifies this owner.
-            for it in owner_items:
-                await items.update_one(
-                    {"_id": it["_id"]}, {"$unset": {"size_other_notified_at": ""}}
-                )
-            raise
 
     return {"items": rows, "changed": changed, "notified": notified}
-
-
-async def _claim_items(items, owner_items, now) -> List[Dict[str, Any]]:
-    """Mark these items notified; return the ones this run claimed."""
-    claimed = []
-    for it in owner_items:
-        result = await items.update_one(
-            {
-                "_id": it["_id"],
-                "size": OTHER_SIZE,
-                "size_other_notified_at": {"$exists": False},
-            },
-            {"$set": {"size_other_notified_at": now.isoformat()}},
-        )
-        if result.modified_count:
-            claimed.append(it)
-    return claimed
 
 
 async def _main(dry_run: bool) -> None:
