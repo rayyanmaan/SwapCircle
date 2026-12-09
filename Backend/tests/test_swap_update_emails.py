@@ -1,0 +1,98 @@
+"""Swap update emails: the person who needs to know hears about each change
+to their swap, once, after the change is saved."""
+
+import pytest
+
+from services import activity_emails
+from tests.swap_world import SwapWorld
+
+FOOTER = "You're getting this because you have a SwapCircle account."
+
+
+@pytest.fixture
+def world():
+    with SwapWorld(item_credits=3.0) as w:
+        yield w
+
+
+def _emails(mock):
+    """(to, subject, body) for each email dispatch_email was asked to send."""
+    return [tuple(call.args) for call in mock.call_args_list]
+
+
+def _requested(world, mock):
+    request_id = world.request_swap()
+    mock.reset_mock()
+    return request_id
+
+
+def _approved(world, mock):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+    mock.reset_mock()
+    return request_id
+
+
+# ---- 1. request approved -------------------------------------------------------
+
+
+def test_approved_email_text():
+    subject, body = activity_emails.request_approved_email(
+        "Owner", "Olive jacket", 3.0, "https://x/messages/c1"
+    )
+    assert subject == "Your request for Olive jacket was approved"
+    assert "Owner approved your request for Olive jacket." in body
+    assert "Your 3 credits are on hold until you tap Got it at pickup." in body
+    assert "https://x/messages/c1" in body
+    assert body.endswith(FOOTER)
+
+
+def test_approving_emails_the_buyer_once(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+
+    res = world.approve(request_id)
+
+    assert res.status_code == 200
+    [(to, subject, body)] = _emails(activity_email_mock)
+    assert to == "buyer@example.com"
+    assert subject == "Your request for Olive jacket was approved"
+    assert f"/product/{world.item_id}" in body  # no conversation yet
+
+
+def test_approved_email_links_to_the_conversation_when_there_is_one(world, activity_email_mock):
+    res = world.call("POST", "/conversations", "buyer", json={"item_id": world.item_id})
+    conversation_id = res.json()["id"]
+    request_id = _requested(world, activity_email_mock)
+
+    world.approve(request_id)
+
+    [(_, _, body)] = _emails(activity_email_mock)
+    assert f"/messages/{conversation_id}" in body
+    assert "/product/" not in body
+
+
+def test_approving_twice_emails_once(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+    world.approve(request_id)
+
+    assert world.approve(request_id).status_code == 400
+    assert len(_emails(activity_email_mock)) == 1
+
+
+def test_only_the_owner_can_approve_and_nobody_is_emailed_otherwise(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+
+    assert world.approve(request_id, user="third").status_code == 403
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failing_approved_email_does_not_change_the_response_or_swap(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+    activity_email_mock.side_effect = OSError("SMTP down")
+
+    res = world.approve(request_id)
+
+    assert res.status_code == 200
+    assert res.json()["status"] == "approved"
+    assert world.swap_doc(request_id)["status"] == "approved"
+    activity_email_mock.assert_called_once()

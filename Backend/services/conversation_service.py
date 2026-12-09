@@ -125,6 +125,12 @@ async def open_conversation(item_id: str, owner_id: str, buyer_id: str) -> Dict[
     return _convert_id(doc)
 
 
+async def find_conversation(item_id: str, buyer_id: str) -> Optional[Dict[str, Any]]:
+    """The buyer's conversation about this item, or None. Never creates one."""
+    doc = await get_db()["conversations"].find_one({"item_id": item_id, "buyer_id": buyer_id})
+    return _convert_id(doc)
+
+
 async def get_conversation_for_member(
     conversation_id: str, user_id: str
 ) -> Optional[Dict[str, Any]]:

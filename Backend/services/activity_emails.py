@@ -1,5 +1,5 @@
-"""Activity emails: tell people about new swap requests, new messages and
-upcoming pickups.
+"""Activity emails: tell people about new swap requests, new messages,
+upcoming pickups and changes to their swaps.
 
 One function per email. Each one is meant to run as a FastAPI background task,
 so a slow or failing email never slows down or fails the request that caused
@@ -40,6 +40,10 @@ def _credits_phrase(amount) -> str:
     return f"{text} credit" if text == "1" else f"{text} credits"
 
 
+def _are(amount) -> str:
+    return "is" if _credits_phrase(amount).endswith(" credit") else "are"
+
+
 async def _send(to: Optional[str], subject: str, body: str) -> bool:
     """Send one email without blocking the server. Returns whether it went out."""
     if not to:
@@ -52,6 +56,15 @@ async def _send(to: Optional[str], subject: str, body: str) -> bool:
     except Exception as exc:
         log.error("Activity email failed to=%s subject=%s: %s", to, subject, exc)
         return False
+
+
+def _link(path: str) -> str:
+    return f"{settings.frontend_url}{path}"
+
+
+# Where swap update emails point: open swaps, or History once a swap has ended.
+SWAP_REQUESTS_PATH = "/profile?tab=swap-requests"
+HISTORY_PATH = "/profile?tab=history"
 
 
 # ---- the emails -------------------------------------------------------------
@@ -110,6 +123,22 @@ def pickup_hour_before_email(
     subject = f"In 1 hour: {item_title} at {spot}"
     body = (
         f"Pickup in 1 hour at {spot} with {other_name}, at {clock}, for {item_title}.\n"
+        f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+# ---- swap update emails -------------------------------------------------------
+
+
+def request_approved_email(owner_name: str, item_title: str, credits, link: str) -> tuple:
+    """Subject and body telling the buyer their request was approved."""
+    subject = f"Your request for {item_title} was approved"
+    body = (
+        f"{owner_name} approved your request for {item_title}. "
+        f"Your {_credits_phrase(credits)} {_are(credits)} on hold until you tap Got it at pickup. "
+        f"Agree a pickup time and place with {owner_name}:\n"
         f"{link}\n\n"
         f"{FOOTER}"
     )
@@ -183,4 +212,24 @@ async def send_pickup_reminder_email(
         return await _send((recipient or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Pickup reminder email failed for %s: %s", recipient_id, exc)
+        return False
+
+
+async def send_request_approved_email(
+    buyer_id: str, owner_id: str, item_id: str, item_title: str, credits
+) -> bool:
+    """Email the buyer that the owner approved their request.
+
+    Links to their conversation about the item, or to the item if they
+    haven't started one.
+    """
+    try:
+        buyer = await user_service.get_user_by_id(buyer_id)
+        owner = await user_service.get_user_by_id(owner_id)
+        conversation = await conversation_service.find_conversation(item_id, buyer_id)
+        path = f"/messages/{conversation['id']}" if conversation else f"/product/{item_id}"
+        subject, body = request_approved_email(_name(owner), item_title, credits, _link(path))
+        return await _send((buyer or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Request approved email failed for buyer %s: %s", buyer_id, exc)
         return False

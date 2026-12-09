@@ -303,7 +303,9 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
 @router.post(
     "/items/{item_id}/requests/{request_id}/approve", status_code=status.HTTP_200_OK
 )
-async def approve_swap(item_id: str, request_id: str, request: Request):
+async def approve_swap(
+    item_id: str, request_id: str, request: Request, background_tasks: BackgroundTasks
+):
     """Approve a swap request. Only the item owner can approve."""
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
@@ -359,6 +361,16 @@ async def approve_swap(item_id: str, request_id: str, request: Request):
 
     # Cancel other pending requests for this item
     await swap_service.cancel_other_pending_requests(item_id, request_id)
+
+    # Email the buyer after the response; a failed email never changes the swap.
+    background_tasks.add_task(
+        activity_emails.send_request_approved_email,
+        buyer_id=requester_id,
+        owner_id=item_owner_id,
+        item_id=item_id,
+        item_title=it.get("title") or "your item",
+        credits=swap_request.get("credits_required", 1.0),
+    )
 
     # Create notification for the requester
     owner = await get_user_by_id(item_owner_id)
