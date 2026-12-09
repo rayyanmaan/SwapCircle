@@ -201,6 +201,33 @@ def swap_expired_email(item_title: str, is_owner: bool, credits=None) -> tuple:
     return subject, body
 
 
+def _when(moment: datetime) -> str:
+    """"2:00 PM on Thu 14 Jan"."""
+    hour = moment.hour % 12 or 12
+    meridiem = "AM" if moment.hour < 12 else "PM"
+    return f"{hour}:{moment:%M} {meridiem} on {moment:%a} {moment.day} {moment:%b}"
+
+
+def deadline_tomorrow_email(
+    item_title: str, pickup_by: datetime, is_owner: bool, credits=None
+) -> tuple:
+    """Subject and body telling one person to agree a pickup before the swap expires."""
+    subject = f"Agree a pickup for {item_title} by tomorrow"
+    outcome = (
+        "your item is listed again"
+        if is_owner
+        else f"your {_credits_phrase(credits)} come{'s' if _are(credits) == 'is' else ''} back"
+    )
+    body = (
+        f"No pickup is agreed for {item_title} yet. If you don't agree one by "
+        f"{_when(pickup_by)}, the swap expires and {outcome}. "
+        f"Suggest a time and place in the chat.\n"
+        f"{_link(SWAP_REQUESTS_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
 # ---- background tasks ---------------------------------------------------------
 
 
@@ -348,4 +375,17 @@ async def send_swap_expired_email(
         return await _send((recipient or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Swap expired email failed for %s: %s", recipient_id, exc)
+        return False
+
+
+async def send_deadline_tomorrow_email(
+    recipient_id: str, item_title: str, pickup_by: datetime, is_owner: bool, credits=None
+) -> bool:
+    """Email one person that their swap expires within a day unless a pickup is agreed."""
+    try:
+        recipient = await user_service.get_user_by_id(recipient_id)
+        subject, body = deadline_tomorrow_email(item_title, pickup_by, is_owner, credits)
+        return await _send((recipient or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Deadline email failed for %s: %s", recipient_id, exc)
         return False

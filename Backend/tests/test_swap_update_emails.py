@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from services import activity_emails
-from services.pickup_deadline_service import run_pickup_deadlines, to_iso
+from services import scheduler
+from services.pickup_deadline_service import run_deadline_emails, run_pickup_deadlines, to_iso
 from tests.swap_world import SwapWorld
 
 FOOTER = "You're getting this because you have a SwapCircle account."
@@ -366,3 +367,180 @@ def test_a_failing_expired_email_still_settles_the_expiry(world, activity_email_
     assert swap["expiry_settled"] is True
     assert world.balances["buyer"] == 10.0
     assert world.item_doc()["status"] == "available"
+
+
+# ---- 6. deadline tomorrow --------------------------------------------------------
+
+
+def _deadline_in(world, request_id, delta, now):
+    world.swap_doc(request_id)["pickup_by"] = to_iso(now + delta)
+
+
+def _deadline_emails(mock):
+    return [e for e in _emails(mock) if e[1].startswith("Agree a pickup")]
+
+
+NOW = datetime(2026, 12, 14, 12, 0)
+
+
+def test_deadline_email_text():
+    subject, buyer_body = activity_emails.deadline_tomorrow_email(
+        "Olive jacket", datetime(2026, 12, 15, 14, 0), False, 3.0
+    )
+    _, owner_body = activity_emails.deadline_tomorrow_email(
+        "Olive jacket", datetime(2026, 12, 15, 14, 0), True
+    )
+    assert subject == "Agree a pickup for Olive jacket by tomorrow"
+    assert "If you don't agree one by 2:00 PM on Tue 15 Dec" in buyer_body
+    assert "the swap expires and your 3 credits come back." in buyer_body
+    assert "the swap expires and your item is listed again." in owner_body
+    assert "/profile?tab=swap-requests" in buyer_body and buyer_body.endswith(FOOTER)
+    _, one = activity_emails.deadline_tomorrow_email("Tee", NOW, False, 1)
+    assert "your 1 credit comes back" in one
+
+
+def test_deadline_email_goes_to_both_once_when_under_a_day_away(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+
+    assert asyncio.run(run_deadline_emails(NOW)) == [request_id]
+    assert asyncio.run(run_deadline_emails(NOW)) == []
+    asyncio.run(run_deadline_emails(NOW + timedelta(minutes=15)))
+
+    emails = _deadline_emails(activity_email_mock)
+    assert sorted(e[0] for e in emails) == ["buyer@example.com", "owner@example.com"]
+    assert {e[1] for e in emails} == {"Agree a pickup for Olive jacket by tomorrow"}
+    assert world.swap_doc(request_id)["deadline_email_sent_at"] == to_iso(NOW)
+
+
+def test_running_the_scheduled_job_twice_sends_the_deadline_email_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=10), NOW)
+
+    asyncio.run(scheduler.run_scheduled_jobs(NOW))
+    asyncio.run(scheduler.run_scheduled_jobs(NOW + timedelta(minutes=15)))
+
+    assert len(_deadline_emails(activity_email_mock)) == 2
+
+
+def test_no_deadline_email_more_than_a_day_away(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=25), NOW)
+
+    asyncio.run(run_deadline_emails(NOW))
+    assert _deadline_emails(activity_email_mock) == []
+
+
+def test_no_deadline_email_once_the_deadline_has_passed(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(minutes=-1), NOW)
+
+    asyncio.run(scheduler.run_scheduled_jobs(NOW))
+
+    assert world.swap_doc(request_id)["status"] == "expired"
+    assert _deadline_emails(activity_email_mock) == []
+    assert len([e for e in _emails(activity_email_mock) if "expired" in e[1]]) == 2
+
+
+def test_no_deadline_email_with_an_accepted_pickup(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=5), NOW)
+    world.swap_doc(request_id)["pickup_time"] = to_iso(NOW + timedelta(hours=3))
+
+    asyncio.run(run_deadline_emails(NOW))
+    assert _deadline_emails(activity_email_mock) == []
+
+
+@pytest.mark.parametrize("status", ["rejected", "cancelled", "completed", "declined_at_pickup", "expired", "pending"])
+def test_swaps_not_waiting_for_a_pickup_never_get_the_deadline_email(world, activity_email_mock, status):
+    request_id = _approved(world, activity_email_mock)
+    swap = world.swap_doc(request_id)
+    _deadline_in(world, request_id, timedelta(hours=5), NOW)
+    swap["status"] = status
+
+    asyncio.run(run_deadline_emails(NOW))
+    assert _deadline_emails(activity_email_mock) == []
+
+
+def test_a_failed_deadline_email_is_retried_for_that_person_only(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+
+    def fail_owner(to, subject, body):
+        if to == "owner@example.com":
+            raise OSError("SMTP down")
+        return {}
+
+    activity_email_mock.side_effect = fail_owner
+    assert asyncio.run(run_deadline_emails(NOW)) == []
+    assert "deadline_email_sent_at" not in world.swap_doc(request_id)
+
+    activity_email_mock.side_effect = None
+    later = NOW + timedelta(minutes=15)
+    assert asyncio.run(run_deadline_emails(later)) == [request_id]
+    asyncio.run(run_deadline_emails(later + timedelta(minutes=15)))
+
+    to = [e[0] for e in _deadline_emails(activity_email_mock)]
+    assert to.count("buyer@example.com") == 1
+    assert to.count("owner@example.com") == 2  # the failed try, then the retry
+
+
+def test_a_pickup_accepted_while_the_job_runs_gets_no_deadline_email(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+    swaps = world.db["swap_requests"]
+    real_update = swaps.update_one
+
+    async def accept_first(query, update, *args, **kwargs):
+        if any(k.startswith("deadline_emails.") for k in update.get("$set", {})):
+            # A pickup is accepted just before the first claim.
+            world.swap_doc(request_id)["pickup_time"] = to_iso(NOW + timedelta(hours=3))
+        return await real_update(query, update, *args, **kwargs)
+
+    swaps.update_one = accept_first
+    asyncio.run(run_deadline_emails(NOW))
+    assert _deadline_emails(activity_email_mock) == []
+
+
+def test_a_new_deadline_read_mid_run_is_not_emailed_for_the_old_one(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+    swaps = world.db["swap_requests"]
+    real_update = swaps.update_one
+
+    async def move_deadline(query, update, *args, **kwargs):
+        if any(k.startswith("deadline_emails.") for k in update.get("$set", {})):
+            world.swap_doc(request_id)["pickup_by"] = to_iso(NOW + timedelta(days=2))
+        return await real_update(query, update, *args, **kwargs)
+
+    swaps.update_one = move_deadline
+    asyncio.run(run_deadline_emails(NOW))
+    assert _deadline_emails(activity_email_mock) == []
+
+
+def test_two_deadline_email_runs_at_once_email_each_person_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+
+    async def both():
+        await asyncio.gather(run_deadline_emails(NOW), run_deadline_emails(NOW))
+
+    asyncio.run(both())
+    assert sorted(e[0] for e in _deadline_emails(activity_email_mock)) == [
+        "buyer@example.com",
+        "owner@example.com",
+    ]
+
+
+def test_deadline_emails_failing_never_stops_the_rest_of_the_job(world, activity_email_mock, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "services.pickup_deadline_service.run_deadline_emails",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(minutes=-1), NOW)
+
+    asyncio.run(scheduler.run_scheduled_jobs(NOW))
+    assert world.swap_doc(request_id)["status"] == "expired"

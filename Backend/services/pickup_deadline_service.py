@@ -38,6 +38,9 @@ PICKUP_WINDOW = timedelta(days=3)
 ACCEPTED_PICKUP_GRACE = timedelta(days=1)
 LATEST_PICKUP_AFTER_APPROVAL = timedelta(days=7)
 
+# The deadline email goes out once pickup_by is less than this far away.
+DEADLINE_EMAIL_WINDOW = timedelta(hours=24)
+
 # How long a refund claim on an expired swap holds before another run may
 # take it over (covers a run that stopped part way through a refund).
 EXPIRY_REFUND_CLAIM_SECONDS = 120
@@ -345,3 +348,83 @@ async def run_pickup_deadlines(now: Optional[datetime] = None) -> Dict[str, List
     expired = await _expire_due_swaps(now)
     overdue = await _notify_overdue_swaps(now)
     return {"expired": expired, "overdue": overdue}
+
+
+# ---- the deadline email ---------------------------------------------------------
+
+
+async def _send_deadline_emails_for(swap: Dict[str, Any], now: datetime) -> bool:
+    """Email the buyer and the owner of one swap, each once. Returns True when
+    both have been emailed (now or on an earlier run).
+
+    Each person's email is claimed with a guarded write that also checks the
+    swap is still approved, still has no accepted pickup and still has the
+    deadline that was read, so an email never goes out for a swap that just
+    got a pickup or changed. A failed send gives the claim back, so the next
+    run retries only that person.
+    """
+    request_id = swap["id"]
+    item_id = swap.get("item_id")
+    item = await storage_service.get_item(item_id) if item_id else None
+    item_title = (item or {}).get("title", "your item")
+    owner_id = swap.get("owner_id") or (item or {}).get("owner_id")
+    pickup_by = parse_time(swap.get("pickup_by"))
+    plan = {
+        "status": APPROVED,
+        "pickup_time": None,
+        "pickup_by": swap.get("pickup_by"),
+        "deadline_email_sent_at": None,
+    }
+    recipients = [("buyer", swap.get("requester_id"), False)]
+    if owner_id:
+        recipients.append(("owner", owner_id, True))
+
+    for role, user_id, is_owner in recipients:
+        field = f"deadline_emails.{role}"
+        claimed = await swap_service.update_swap_request_where(
+            request_id, {**plan, field: {"$exists": False}}, {field: to_iso(now)}
+        )
+        if not claimed:
+            continue
+        sent = await activity_emails.send_deadline_tomorrow_email(
+            user_id,
+            item_title,
+            pickup_by,
+            is_owner=is_owner,
+            credits=swap.get("credits_required", 1.0),
+        )
+        if not sent:
+            await swap_service.update_swap_request_where(
+                request_id, {field: to_iso(now)}, unset_fields=[field]
+            )
+
+    done = await swap_service.update_swap_request_where(
+        request_id,
+        {**plan, **{f"deadline_emails.{role}": {"$exists": True} for role, _, _ in recipients}},
+        {"deadline_email_sent_at": to_iso(now)},
+    )
+    return done is not None
+
+
+async def run_deadline_emails(now: Optional[datetime] = None) -> List[str]:
+    """Email both people on approved swaps with no accepted pickup whose
+    pickup_by is less than 24 hours away. Once per swap. Run from the
+    scheduled job, after the deadline check. Returns the ids fully emailed.
+    """
+    now = now or datetime.now()
+    due = await _find(
+        {
+            "status": APPROVED,
+            "pickup_time": None,
+            "pickup_by": {"$gt": to_iso(now), "$lt": to_iso(now + DEADLINE_EMAIL_WINDOW)},
+            "deadline_email_sent_at": None,
+        }
+    )
+    emailed = []
+    for swap in due:
+        try:
+            if await _send_deadline_emails_for(swap, now):
+                emailed.append(swap["id"])
+        except Exception as exc:
+            print(f"WARNING: deadline email failed for swap {swap['id']}: {exc}")
+    return emailed
