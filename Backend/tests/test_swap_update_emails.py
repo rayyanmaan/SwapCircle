@@ -202,3 +202,64 @@ def test_a_failing_credits_email_does_not_change_the_response_or_swap(world, act
     assert res.status_code == 200
     assert world.swap_doc(request_id)["status"] == "completed"
     assert world.balances["owner"] == 13.0
+
+
+# ---- 4. declined at pickup -------------------------------------------------------
+
+
+def test_declined_at_pickup_email_text():
+    subject, body = activity_emails.declined_at_pickup_email(
+        "Buyer", "Olive jacket", "wrong size", "Sleeves too short"
+    )
+    assert subject == "Buyer declined Olive jacket at pickup"
+    assert "Buyer declined Olive jacket at pickup. Reason: wrong size." in body
+    assert '"Sleeves too short"' in body
+    assert "Your item is listed again." in body
+    assert "/profile?tab=history" in body
+    _, no_note = activity_emails.declined_at_pickup_email("Buyer", "Tee", "not as pictured")
+    assert '"' not in no_note
+
+
+def test_declining_at_pickup_emails_the_owner_once_with_the_reason(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+
+    assert world.decline(request_id, reason="damaged", note="Torn hem").status_code == 200
+    assert world.decline(request_id).status_code == 400
+
+    [(to, subject, body)] = _emails(activity_email_mock)
+    assert to == "owner@example.com"
+    assert subject == "Buyer declined Olive jacket at pickup"
+    assert "Reason: stained or damaged." in body
+    assert '"Torn hem"' in body
+
+
+def test_a_decline_finished_by_a_retry_emails_once(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    world.refund_mock.side_effect = [RuntimeError("ledger down"), None]
+
+    assert world.decline(request_id).status_code == 500
+    activity_email_mock.assert_not_called()  # not settled yet
+
+    assert world.decline(request_id).status_code == 200
+    assert world.decline(request_id).status_code == 400
+    assert [e[1] for e in _emails(activity_email_mock)] == ["Buyer declined Olive jacket at pickup"]
+
+
+def test_only_the_buyer_can_decline_at_pickup_and_nobody_is_emailed_otherwise(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+
+    assert world.decline(request_id, user="owner").status_code == 403
+    assert world.decline(request_id, user="third").status_code == 403
+    activity_email_mock.assert_not_called()
+
+
+def test_a_failing_decline_email_does_not_change_the_response_or_swap(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    activity_email_mock.side_effect = OSError("SMTP down")
+
+    res = world.decline(request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "declined_at_pickup"
+    assert world.swap_doc(request_id)["decline_settled"] is True
+    assert world.balances["buyer"] == 10.0

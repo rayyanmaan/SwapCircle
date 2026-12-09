@@ -726,7 +726,10 @@ async def confirm_swap(
     "/requests/{request_id}/decline-at-pickup", status_code=status.HTTP_200_OK
 )
 async def decline_at_pickup(
-    request_id: str, body: DeclineAtPickupRequest, request: Request
+    request_id: str,
+    body: DeclineAtPickupRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
 ):
     """Buyer turns the item down at pickup ("Doesn't match").
 
@@ -868,6 +871,14 @@ async def decline_at_pickup(
     # 3. Tell the owner, once: only the call that settled the decline does.
     owner_id = _resolve_owner_id(swap_request, it)
     if settled and owner_id:
+        background_tasks.add_task(
+            activity_emails.send_declined_at_pickup_email,
+            owner_id=owner_id,
+            buyer_id=user_id,
+            item_title=item_title,
+            reason_text=DECLINE_REASON_TEXT.get(reason, "not given"),
+            note=swap_request.get("decline_note"),
+        )
         try:
             buyer = await get_user_by_id(user_id)
             buyer_name = (buyer or {}).get("username", "Someone")

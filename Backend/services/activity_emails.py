@@ -169,6 +169,21 @@ def credits_released_email(buyer_name: str, item_title: str, credits) -> tuple:
     return subject, body
 
 
+def declined_at_pickup_email(
+    buyer_name: str, item_title: str, reason_text: str, note: Optional[str] = None
+) -> tuple:
+    """Subject and body telling the owner the buyer declined at pickup."""
+    subject = f"{buyer_name} declined {item_title} at pickup"
+    note_line = f"\n\"{note}\"" if note else ""
+    body = (
+        f"{buyer_name} declined {item_title} at pickup. Reason: {reason_text}.{note_line}\n"
+        f"Your item is listed again.\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
 # ---- background tasks ---------------------------------------------------------
 
 
@@ -284,4 +299,22 @@ async def send_credits_released_email(
         return await _send((owner or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Credits released email failed for owner %s: %s", owner_id, exc)
+        return False
+
+
+async def send_declined_at_pickup_email(
+    owner_id: str,
+    buyer_id: str,
+    item_title: str,
+    reason_text: str,
+    note: Optional[str] = None,
+) -> bool:
+    """Email the owner that the buyer declined the item at pickup, with the reason."""
+    try:
+        owner = await user_service.get_user_by_id(owner_id)
+        buyer = await user_service.get_user_by_id(buyer_id)
+        subject, body = declined_at_pickup_email(_name(buyer), item_title, reason_text, note)
+        return await _send((owner or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Declined at pickup email failed for owner %s: %s", owner_id, exc)
         return False
