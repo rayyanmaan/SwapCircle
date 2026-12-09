@@ -186,6 +186,31 @@ def test_other_is_never_accepted_from_the_api(world):
     assert res.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "patch_body",
+    [{"title": "Jeans"}, {"description": "Blue"}, {"credits": 2.0}, {"keepImageIds": []}],
+)
+def test_any_listing_edit_on_an_other_item_must_pick_a_size(world, patch_body):
+    item_id = _seed_item(world, "Bottoms", OTHER_SIZE, owner="owner", size_migrated=True)
+    res = world.call("PATCH", f"/items/{item_id}", "owner", json=patch_body)
+    assert res.status_code == 422, res.text
+    stored = next(d for d in world.db["items"].docs if str(d["_id"]) == item_id)
+    assert stored["size"] == OTHER_SIZE
+    assert stored["title"] == f"Bottoms {OTHER_SIZE}"
+
+
+def test_listing_edit_on_an_old_free_text_size_must_pick_a_size(world):
+    item_id = _seed_item(world, "Tops", "Medium", owner="owner")
+    assert world.call("PATCH", f"/items/{item_id}", "owner", json={"title": "Tee"}).status_code == 422
+    res = world.call("PATCH", f"/items/{item_id}", "owner", json={"title": "Tee", "size": "M"})
+    assert res.status_code == 200, res.text
+
+
+def test_listing_edit_with_a_listed_size_still_works(world):
+    res = world.call("PATCH", f"/items/{world.item_id}", "owner", json={"title": "New title"})
+    assert res.status_code == 200, res.text
+
+
 def test_status_only_edit_does_not_check_size(world):
     item_id = _seed_item(world, "Bottoms", OTHER_SIZE, owner="owner", size_migrated=True)
     res = world.call("PATCH", f"/items/{item_id}", "owner", json={"status": "available"})

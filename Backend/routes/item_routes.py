@@ -618,9 +618,11 @@ async def update_item(
     if "money_price" in patch_data:
         it["money_price"] = patch_data.get("money_price")
 
-    # A listing's size must come from its category's list. Items the size
-    # migration set to "Other" must pick a listed size on their next edit.
-    if "category" in patch_data or "size" in patch_data:
+    # A listing's size must come from its category's list. Any edit to the
+    # listing's details checks it, so items the size migration set to "Other"
+    # (or older free-text sizes) must pick a listed size on their next edit.
+    # A status-only change is not a listing edit and is left alone.
+    if set(patch_data) - {"status"}:
         size_error = listing_size_error(it.get("category"), it.get("size"))
         if size_error:
             raise HTTPException(status_code=422, detail=size_error)
