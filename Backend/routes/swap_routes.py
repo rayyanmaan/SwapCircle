@@ -101,11 +101,14 @@ def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]
     return swap_request.get("owner_id") or (item.get("owner_id") if item else None)
 
 
-async def _run_pickup_deadlines_lazily() -> None:
+async def _run_pickup_deadlines_lazily(background_tasks: Optional[BackgroundTasks]) -> None:
     """Expire or flag swaps whose pickup deadline has passed before listing
-    them. A failure here must never stop someone seeing their swaps."""
+    them. A failure here must never stop someone seeing their swaps. Expiry
+    emails go out after the response, so the page never waits for email."""
     try:
-        await pickup_deadline_service.run_pickup_deadlines()
+        await pickup_deadline_service.run_pickup_deadlines(
+            defer=background_tasks.add_task if background_tasks else None
+        )
     except Exception as exc:
         print(f"WARNING: pickup deadline check failed: {exc}")
 
@@ -921,7 +924,7 @@ async def decline_at_pickup(
 
 
 @router.get("/requests", status_code=status.HTTP_200_OK)
-async def get_swap_requests(request: Request):
+async def get_swap_requests(request: Request, background_tasks: BackgroundTasks = None):
     """Get swap requests for the authenticated user.
     Returns pending requests for items owned by the user (as owner)
     and all requests made by the user (as requester).
@@ -929,7 +932,7 @@ async def get_swap_requests(request: Request):
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
 
-    await _run_pickup_deadlines_lazily()
+    await _run_pickup_deadlines_lazily(background_tasks)
 
     # Requests on my items that are still in progress (pending or approved)
     owner_requests = await swap_service.get_requests_for_owner(user_id)
@@ -962,11 +965,11 @@ async def get_swap_requests(request: Request):
 
 
 @router.get("/history", status_code=status.HTTP_200_OK)
-async def get_swap_history(request: Request):
+async def get_swap_history(request: Request, background_tasks: BackgroundTasks = None):
     """Get swap history for the authenticated user: swaps that have ended."""
     user_id = auth_service.get_user_id_from_request(request)
 
-    await _run_pickup_deadlines_lazily()
+    await _run_pickup_deadlines_lazily(background_tasks)
 
     ended_swaps = await swap_service.get_ended_swaps_for_user(user_id)
 

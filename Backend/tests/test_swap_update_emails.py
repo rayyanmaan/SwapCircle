@@ -625,3 +625,66 @@ def test_a_stale_claim_is_taken_over(world, activity_email_mock):
         "buyer@example.com",
         "owner@example.com",
     ]
+
+
+# ---- expiry emails never hold up a page ------------------------------------------
+
+
+def test_deferred_expiry_emails_are_handed_off_not_sent_inline(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+    deferred = []
+
+    asyncio.run(run_pickup_deadlines(datetime.now(), defer=lambda f, **kw: deferred.append((f, kw))))
+
+    assert world.swap_doc(request_id)["expiry_settled"] is True
+    activity_email_mock.assert_not_called()  # nothing sent while the page waits
+    assert len(deferred) == 2
+
+    async def send_all():
+        for func, kwargs in deferred:
+            await func(**kwargs)
+
+    asyncio.run(send_all())
+    assert sorted(e[0] for e in _emails(activity_email_mock)) == [
+        "buyer@example.com",
+        "owner@example.com",
+    ]
+
+
+@pytest.mark.parametrize("path,user", [("/swaps/requests", "buyer"), ("/swaps/history", "owner")])
+def test_listing_swaps_hands_expiry_emails_to_background_tasks(world, path, user, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    run = AsyncMock(return_value={"expired": [], "overdue": []})
+    monkeypatch.setattr("services.pickup_deadline_service.run_pickup_deadlines", run)
+
+    assert world.call("GET", path, user).status_code == 200
+    defer = run.await_args.kwargs["defer"]
+    assert defer is not None and defer.__name__ == "add_task"
+
+
+def test_the_scheduled_job_still_sends_expiry_emails_itself(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _past_deadline(world, request_id)
+
+    asyncio.run(scheduler.run_scheduled_jobs(datetime.now()))
+
+    assert len([e for e in _emails(activity_email_mock) if "expired" in e[1]]) == 2
+
+
+def test_run_in_background_sends_after_the_caller_returns(activity_email_mock):
+    async def caller():
+        activity_emails.run_in_background(
+            activity_emails.send_swap_expired_email,
+            recipient_id="x", item_title="Tee", is_owner=True,
+        )
+        assert activity_email_mock.call_count == 0  # not sent inline
+        while activity_emails._background_tasks:
+            await asyncio.sleep(0.01)
+
+    from unittest.mock import patch, AsyncMock
+    with patch("services.activity_emails.user_service.get_user_by_id",
+               AsyncMock(return_value={"email": "x@example.com"})):
+        asyncio.run(caller())
+    assert [e[1] for e in _emails(activity_email_mock)] == ["Your swap for Tee expired"]

@@ -58,6 +58,17 @@ async def _send(to: Optional[str], subject: str, body: str) -> bool:
         return False
 
 
+_background_tasks: set = set()
+
+
+def run_in_background(func, *args, **kwargs) -> None:
+    """Start an email send without waiting for it, for code with no request's
+    background tasks to hand it to. The task is kept until it finishes."""
+    task = asyncio.get_running_loop().create_task(func(*args, **kwargs))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 def _link(path: str) -> str:
     return f"{settings.frontend_url}{path}"
 

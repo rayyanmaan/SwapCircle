@@ -20,7 +20,7 @@ scheduled job. Nothing here ever pays the owner.
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from database import connection
 from models.swap_request_model import SwapRequestStatus
@@ -141,7 +141,9 @@ async def _backfill_missing_deadlines(now: datetime) -> None:
         )
 
 
-async def _settle_expiry(swap: Dict[str, Any], now: datetime) -> bool:
+async def _settle_expiry(
+    swap: Dict[str, Any], now: datetime, defer: Optional[Callable] = None
+) -> bool:
     """Refund the buyer once, put the item back, and tell both people.
 
     Safe to call again on a swap that is expired but not settled: each step is
@@ -236,15 +238,19 @@ async def _settle_expiry(swap: Dict[str, Any], now: datetime) -> bool:
 
     # 4. Email both people, once, from the same call. The expiry is already
     #    saved and settled; the email functions log failures and never raise.
-    await activity_emails.send_swap_expired_email(
-        buyer_id, item_title, is_owner=False, credits=credits_required
-    )
+    #    With `defer` (a page request), they go out after the response.
+    emails = [dict(recipient_id=buyer_id, item_title=item_title, is_owner=False, credits=credits_required)]
     if owner_id:
-        await activity_emails.send_swap_expired_email(owner_id, item_title, is_owner=True)
+        emails.append(dict(recipient_id=owner_id, item_title=item_title, is_owner=True))
+    for kwargs in emails:
+        if defer:
+            defer(activity_emails.send_swap_expired_email, **kwargs)
+        else:
+            await activity_emails.send_swap_expired_email(**kwargs)
     return True
 
 
-async def _expire_due_swaps(now: datetime) -> List[str]:
+async def _expire_due_swaps(now: datetime, defer: Optional[Callable] = None) -> List[str]:
     now_iso = to_iso(now)
     expired_ids = []
     due = await _find(
@@ -270,7 +276,7 @@ async def _expire_due_swaps(now: datetime) -> List[str]:
     # run started but couldn't finish.
     for swap in await _find({"status": EXPIRED, "expiry_settled": False}):
         try:
-            await _settle_expiry(swap, now)
+            await _settle_expiry(swap, now, defer)
         except Exception as exc:
             print(f"WARNING: could not settle expired swap {swap['id']}: {exc}")
     return expired_ids
@@ -338,7 +344,9 @@ async def _notify_overdue_swaps(now: datetime) -> List[str]:
     return notified
 
 
-async def run_pickup_deadlines(now: Optional[datetime] = None) -> Dict[str, List[str]]:
+async def run_pickup_deadlines(
+    now: Optional[datetime] = None, defer: Optional[Callable] = None
+) -> Dict[str, List[str]]:
     """Do all deadline work as of `now`.
 
     - Expires approved swaps with no accepted pickup whose pickup_by has
@@ -346,11 +354,15 @@ async def run_pickup_deadlines(now: Optional[datetime] = None) -> Dict[str, List
     - Notifies the buyer once on approved swaps whose accepted pickup's
       pickup_by has passed. These stay approved, with the credits held.
 
+    `defer`, when given (e.g. a request's background_tasks.add_task), takes
+    the expiry emails instead of sending them here, so a page request that
+    runs this lazily doesn't wait for email. The scheduled job sends them.
+
     Returns the ids it expired and notified.
     """
     now = now or datetime.now()
     await _backfill_missing_deadlines(now)
-    expired = await _expire_due_swaps(now)
+    expired = await _expire_due_swaps(now, defer)
     overdue = await _notify_overdue_swaps(now)
     return {"expired": expired, "overdue": overdue}
 
