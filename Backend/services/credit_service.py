@@ -8,7 +8,9 @@ This module handles all credit-related operations including:
 
 Key features:
 - Transactional operations: Ensures both user credits and transaction records
-  are updated atomically using MongoDB transactions
+  are updated atomically using MongoDB transactions (see _with_transaction).
+  A standalone server, which has no transactions, falls back to separate
+  writes; no other failure ever does.
 - Transaction history: Maintains a complete audit trail of all credit changes
 
 This implementation follows #cs110-CodeReadability by using clear function names,
@@ -17,7 +19,7 @@ meaningful comments, and consistent error messages.
 
 from typing import List, Dict, Any, Optional
 from bson import ObjectId
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 from datetime import datetime
 from motor.motor_asyncio import AsyncIOMotorClientSession
 
@@ -40,6 +42,39 @@ def _get_db_optional():
         return get_db()
     except RuntimeError:
         return None
+
+
+# A standalone MongoDB server (local development) refuses transactions with
+# IllegalOperation: "Transaction numbers are only allowed on a replica set
+# member or mongos". Only then do credit changes fall back to separate writes.
+_TRANSACTIONS_UNSUPPORTED_CODE = 20
+
+
+def _transactions_unsupported(exc: Exception) -> bool:
+    return (
+        isinstance(exc, OperationFailure)
+        and exc.code == _TRANSACTIONS_UNSUPPORTED_CODE
+        and "Transaction numbers" in str(exc)
+    )
+
+
+async def _with_transaction(client, work, fallback):
+    """Run work(session) in one MongoDB transaction and return its result.
+
+    with_transaction retries a transaction that hit a transient error, and
+    retries a commit whose outcome was unknown, without running the work
+    twice. Only when the server has no transactions at all does this run
+    fallback() instead. Any other error, including the work's own
+    ValueError (unknown user, not enough credits), is raised as is, so a
+    failed or uncertain transaction is never repeated as separate writes.
+    """
+    try:
+        async with await client.start_session() as session:
+            return await session.with_transaction(work)
+    except OperationFailure as exc:
+        if not _transactions_unsupported(exc):
+            raise
+    return await fallback()
 
 
 def _convert_id(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -310,91 +345,31 @@ async def add_credits(
         return amount
     client: AsyncIOMotorClient = db.client
 
-    # Check if MongoDB supports transactions (requires replica set or sharded cluster)
-    # For standalone instances, we'll do operations without transactions
-    try:
-        # Try to use MongoDB transaction for atomicity
-        async with client.start_session() as session:
-            try:
-                async with session.start_transaction():
-                    print(
-                        f"DEBUG: Starting transaction to add {amount} credits to user {user_id}"
-                    )
-                    # Get fresh user data within transaction
-                    user = await get_user_by_id(user_id, session=session)
-                    if not user:
-                        raise ValueError(f"User {user_id} not found")
-
-                    # Record the transaction first (for audit trail)
-                    print(f"DEBUG: Recording transaction for user {user_id}")
-                    await _record_transaction(
-                        user_id=user_id,
-                        amount=amount,
-                        transaction_type=transaction_type,
-                        description=description,
-                        session=session,
-                        reference_id=reference_id,
-                    )
-
-                    # Update user's credits field directly (for performance - O(1) instead of O(n))
-                    current_credits = user.get("credits", 0.0)
-                    new_credits = current_credits + amount
-                    print(
-                        f"DEBUG: Updating user credits from {current_credits} to {new_credits}"
-                    )
-                    await update_user(
-                        user_id, {"credits": new_credits}, session=session
-                    )
-                    print(f"DEBUG: Transaction completed successfully")
-
-                # Transaction commits automatically when exiting the context manager
-                print(
-                    f"DEBUG: Transaction committed, returning new_credits: {new_credits}"
-                )
-                return new_credits
-            except Exception as e:
-                # Transaction will be aborted automatically
-                import traceback
-
-                print(f"ERROR: Transaction failed in add_credits: {str(e)}")
-                print(traceback.format_exc())
-                raise
-    except Exception as e:
-        # If transactions aren't supported (standalone MongoDB), fall back to non-transactional
-        import traceback
-
-        print(
-            f"WARNING: MongoDB transactions not available ({str(e)}). Using non-transactional operations."
-        )
-        print(traceback.format_exc())
-
-        # Get fresh user data
-        user = await get_user_by_id(user_id)
+    async def work(session):
+        user = await get_user_by_id(user_id, session=session)
         if not user:
             raise ValueError(f"User {user_id} not found")
-
-        # Record the transaction first (for audit trail)
-        print(f"DEBUG: Recording transaction (non-transactional) for user {user_id}")
+        # Ledger entry first (audit trail), then the balance, in one transaction.
         await _record_transaction(
             user_id=user_id,
             amount=amount,
             transaction_type=transaction_type,
             description=description,
-            session=None,  # No session for standalone
+            session=session,
             reference_id=reference_id,
         )
-
-        # Update user's credits field directly
-        current_credits = user.get("credits", 0.0)
-        new_credits = current_credits + amount
-        print(
-            f"DEBUG: Updating user credits (non-transactional) from {current_credits} to {new_credits}"
-        )
-        await update_user(user_id, {"credits": new_credits}, session=None)
-        print(
-            f"DEBUG: Non-transactional operation completed, returning new_credits: {new_credits}"
-        )
+        new_credits = user.get("credits", 0.0) + amount
+        await update_user(user_id, {"credits": new_credits}, session=session)
         return new_credits
+
+    async def without_transaction():
+        print(
+            "WARNING: MongoDB transactions not available (standalone server). "
+            "Adding credits without a transaction."
+        )
+        return await work(None)
+
+    return await _with_transaction(client, work, without_transaction)
 
 
 async def deduct_credits(
@@ -437,80 +412,35 @@ async def deduct_credits(
         return 0.0
     client: AsyncIOMotorClient = db.client
 
-    # Check if MongoDB supports transactions (requires replica set or sharded cluster)
-    # For standalone instances, we'll do operations without transactions
-    try:
-        # Try to use MongoDB transaction for atomicity
-        async with client.start_session() as session:
-            try:
-                async with session.start_transaction():
-                    # Get fresh user data within transaction
-                    user = await get_user_by_id(user_id, session=session)
-                    if not user:
-                        raise ValueError(f"User {user_id} not found")
-
-                    current_balance = user.get("credits", 0.0)
-
-                    # Check if user has sufficient credits before proceeding
-                    if current_balance < amount:
-                        raise ValueError(
-                            f"Insufficient credits. Current balance: {current_balance}, required: {amount}"
-                        )
-
-                    # Record the transaction first (for audit trail)
-                    await _record_transaction(
-                        user_id=user_id,
-                        amount=amount,
-                        transaction_type=transaction_type,
-                        description=description,
-                        session=session,
-                    )
-
-                    # Update user's credits field directly (for performance - O(1) instead of O(n))
-                    new_credits = current_balance - amount
-                    await update_user(
-                        user_id, {"credits": new_credits}, session=session
-                    )
-
-                # Transaction commits automatically when exiting the context manager
-                return new_credits
-            except Exception as e:
-                # Transaction will be aborted automatically
-                print(f"Transaction failed in deduct_credits: {str(e)}")
-                raise
-    except Exception as e:
-        # If transactions aren't supported (standalone MongoDB), fall back to non-transactional
-        print(
-            f"Warning: MongoDB transactions not available ({str(e)}). Using non-transactional operations."
-        )
-
-        # Get fresh user data
-        user = await get_user_by_id(user_id)
+    async def work(session):
+        user = await get_user_by_id(user_id, session=session)
         if not user:
             raise ValueError(f"User {user_id} not found")
-
         current_balance = user.get("credits", 0.0)
-
-        # Check if user has sufficient credits before proceeding
         if current_balance < amount:
             raise ValueError(
                 f"Insufficient credits. Current balance: {current_balance}, required: {amount}"
             )
-
-        # Record the transaction first (for audit trail)
+        # Ledger entry first (audit trail), then the balance, in one transaction.
         await _record_transaction(
             user_id=user_id,
             amount=amount,
             transaction_type=transaction_type,
             description=description,
-            session=None,  # No session for standalone
+            session=session,
         )
-
-        # Update user's credits field directly
         new_credits = current_balance - amount
-        await update_user(user_id, {"credits": new_credits}, session=None)
-
+        await update_user(user_id, {"credits": new_credits}, session=session)
         return new_credits
+
+    async def without_transaction():
+        print(
+            "WARNING: MongoDB transactions not available (standalone server). "
+            "Deducting credits without a transaction."
+        )
+        return await work(None)
+
+    return await _with_transaction(client, work, without_transaction)
 
 
 async def get_user_transactions(user_id: str) -> List[Dict[str, Any]]:
