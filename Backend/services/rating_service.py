@@ -78,6 +78,9 @@ async def create_review(
     if not rated_user_id or rated_user_id == rater_user_id:
         raise ReviewError(400, "You can't review yourself")
 
+    # The swap's own id, however the caller spelled it, so one swap is
+    # always one key for the duplicate check and the unique index.
+    swap_request_id = swap.get("id") or swap_request_id
     ratings = get_db()["ratings"]
     if await ratings.find_one({"swap_request_id": swap_request_id, "rater_user_id": rater_user_id}):
         raise ReviewError(409, "You've already reviewed this swap")

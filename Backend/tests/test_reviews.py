@@ -138,6 +138,31 @@ def test_a_second_review_by_the_same_person_is_409(world):
     assert _reviews(world)[0]["stars"] == 5
 
 
+def test_another_spelling_of_the_swap_id_is_the_same_swap(world):
+    """The swap lookup accepts its id in either case; the review is stored
+    under the swap's own id, so the second spelling is still a duplicate."""
+    request_id = _completed(world)
+    assert request_id.upper() != request_id
+
+    assert _review(world, request_id.upper(), "buyer").status_code == 201
+
+    stored = _reviews(world)
+    assert len(stored) == 1 and stored[0]["swap_request_id"] == request_id
+    assert world.call("GET", f"/swaps/requests/{request_id}/my-review", "buyer").json()["reviewed"] is True
+    assert world.call("GET", f"/swaps/requests/{request_id.upper()}/my-review", "buyer").json()["reviewed"] is True
+    assert _review(world, request_id, "buyer").status_code == 409
+    assert len(_reviews(world)) == 1
+
+
+def test_history_sees_a_review_left_with_another_spelling(world):
+    request_id = _completed(world)
+    _review(world, request_id.upper(), "buyer")
+
+    history = world.call("GET", "/swaps/history", "buyer").json()
+    swap = next(s for s in history if s["id"] == request_id)
+    assert swap["reviewed_by_me"] is True
+
+
 def test_two_reviews_at_the_same_moment_are_409_not_500(world):
     """The unique index turns the second insert away."""
     request_id = _completed(world)
@@ -170,7 +195,7 @@ def test_there_is_no_way_to_edit_or_delete_a_review(world):
 # ---- stars and text ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("stars", [0, 6, -1, 2.5, "five", None])
+@pytest.mark.parametrize("stars", [0, 6, -1, 2.5, "five", None, True, False, "4"])
 def test_bad_stars_are_422(world, stars):
     request_id = _completed(world)
     res = world.call("POST", "/ratings", "buyer", json={"swap_request_id": request_id, "stars": stars})

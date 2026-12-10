@@ -1232,5 +1232,5 @@ async def get_my_review(request_id: str, request: Request):
     if user_id not in (swap_request.get("requester_id"), _resolve_owner_id(swap_request, item)):
         raise HTTPException(status_code=403, detail="Only the two people in a swap can see this")
 
-    review = await rating_service.get_my_review(request_id, user_id)
+    review = await rating_service.get_my_review(swap_request.get("id") or request_id, user_id)
     return MyReviewOut(reviewed=review is not None, review=review_out(review) if review else None)
