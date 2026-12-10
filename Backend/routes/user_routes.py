@@ -6,6 +6,7 @@ from fastapi import Query
 from services import storage_service
 from services import user_service, auth_service, image_service
 from models.user_model import UserOut
+from models.rating_model import ProfileReviewOut
 from config_defaults.sizes import normalize_user_sizes, user_sizes_error
 
 router = APIRouter(prefix="/users", tags=["Users"])
@@ -168,6 +169,28 @@ async def get_user_by_username(username: str):
         average_rating=rating_stats.get("average_rating"),
         total_ratings=rating_stats.get("total_ratings", 0),
     )
+
+
+@router.get("/{user_id}/reviews", response_model=List[ProfileReviewOut])
+async def get_user_reviews(user_id: str, limit: int = Query(10, ge=1, le=50)):
+    """The most recent reviews of a person from completed swaps, newest first.
+
+    Public, like the rest of a profile. Old pair ratings are never included.
+    """
+    from services import rating_service
+
+    reviews = await rating_service.get_user_reviews(user_id, limit)
+    return [
+        ProfileReviewOut(
+            id=r["id"],
+            stars=r["stars"],
+            text=r.get("text"),
+            item_title=r.get("item_title"),
+            created_at=r["created_at"],
+            reviewer=r.get("reviewer"),
+        )
+        for r in reviews
+    ]
 
 
 @router.get("/{user_id}", response_model=UserOut)

@@ -35,7 +35,10 @@ from services import (
     storage_service,
     credit_service,
     notification_service,
+    rating_service,
 )
+from models.rating_model import MyReviewOut
+from routes.rating_routes import review_out
 from services.user_service import get_user_by_id
 from utils.constants import (
     TRANSACTION_TYPE_SWAP_CREDIT,
@@ -1178,4 +1181,36 @@ async def get_swap_history(request: Request, background_tasks: BackgroundTasks =
             }
         )
 
+    # Whether I've reviewed each completed swap, so History can offer
+    # "Leave a review" until I have (one query for the whole list).
+    completed_ids = [s.get("id") for s in enriched_swaps if s.get("status") == "completed"]
+    try:
+        reviewed = await rating_service.reviewed_swap_ids(user_id, completed_ids)
+    except Exception as exc:
+        print(f"WARNING: could not load which swaps {user_id} has reviewed: {exc}")
+        reviewed = None
+    for swap in enriched_swaps:
+        if swap.get("status") == "completed":
+            swap["reviewed_by_me"] = None if reviewed is None else swap.get("id") in reviewed
+
     return enriched_swaps
+
+
+@router.get("/requests/{request_id}/my-review", response_model=MyReviewOut)
+async def get_my_review(request_id: str, request: Request):
+    """Whether I've reviewed this swap, and my review if I have. Only for the
+    two people in the swap."""
+    user_id = auth_service.get_user_id_from_request(request)
+    swap_request = await swap_service.get_swap_request(request_id)
+    if not swap_request:
+        raise HTTPException(status_code=404, detail="Swap request not found")
+    item = (
+        await storage_service.get_item(swap_request.get("item_id"))
+        if swap_request.get("item_id")
+        else None
+    )
+    if user_id not in (swap_request.get("requester_id"), _resolve_owner_id(swap_request, item)):
+        raise HTTPException(status_code=403, detail="Only the two people in a swap can see this")
+
+    review = await rating_service.get_my_review(request_id, user_id)
+    return MyReviewOut(reviewed=review is not None, review=review_out(review) if review else None)

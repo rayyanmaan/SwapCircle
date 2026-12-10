@@ -220,3 +220,128 @@ def test_the_unique_index_covers_only_swap_reviews(world):
     assert keys == [("swap_request_id", 1), ("rater_user_id", 1)]
     assert options["unique"] is True
     assert options["partialFilterExpression"] == {"swap_request_id": {"$type": "string"}}
+
+
+# ---- reading reviews ------------------------------------------------------------------
+
+
+def _stored_review(world, stars, created, rated="owner", rater="buyer", swap=None, text=None):
+    from bson import ObjectId
+
+    world.db["ratings"].docs.append(
+        {
+            "_id": ObjectId(),
+            "swap_request_id": swap or f"swap-{len(world.db['ratings'].docs)}",
+            "rater_user_id": rater,
+            "rated_user_id": rated,
+            "stars": stars,
+            "text": text,
+            "item_title": "Olive jacket",
+            "created_at": created,
+        }
+    )
+
+
+def test_a_profile_lists_reviews_newest_first_with_the_reviewer(world):
+    from datetime import datetime
+
+    _stored_review(world, 3, datetime(2026, 10, 1), text="ok")
+    _stored_review(world, 5, datetime(2026, 12, 1), text="great", rater="third")
+    _stored_review(world, 4, datetime(2026, 11, 1))
+
+    res = world.call("GET", "/users/owner/reviews")
+
+    assert res.status_code == 200
+    reviews = res.json()
+    assert [r["stars"] for r in reviews] == [5, 4, 3]
+    assert reviews[0]["text"] == "great"
+    assert reviews[0]["item_title"] == "Olive jacket"
+    assert reviews[0]["reviewer"]["id"] == "third"
+    assert reviews[0]["reviewer"]["username"]
+    assert reviews[0]["created_at"].startswith("2026-12-01")
+
+
+def test_a_profile_shows_at_most_the_10_most_recent(world):
+    from datetime import datetime
+
+    for day in range(1, 13):
+        _stored_review(world, 5, datetime(2026, 12, day))
+
+    reviews = world.call("GET", "/users/owner/reviews").json()
+    assert len(reviews) == 10
+    assert reviews[0]["created_at"].startswith("2026-12-12")
+    assert len(world.call("GET", "/users/owner/reviews?limit=3").json()) == 3
+
+
+@pytest.mark.parametrize("limit", [0, 51, -1])
+def test_a_bad_limit_is_422(world, limit):
+    assert world.call("GET", f"/users/owner/reviews?limit={limit}").status_code == 422
+
+
+def test_a_profile_never_shows_old_pair_ratings_or_others_reviews(world):
+    from datetime import datetime
+
+    from bson import ObjectId
+
+    world.db["ratings"].docs.append(
+        {"_id": ObjectId(), "rater_user_id": "third", "rated_user_id": "owner", "stars": 1, "created_at": datetime(2026, 12, 5)}
+    )
+    _stored_review(world, 2, datetime(2026, 12, 2), rated="buyer")
+    _stored_review(world, 5, datetime(2026, 12, 1))
+
+    reviews = world.call("GET", "/users/owner/reviews").json()
+    assert [r["stars"] for r in reviews] == [5]
+
+
+def test_a_profile_with_no_reviews_lists_none(world):
+    assert world.call("GET", "/users/owner/reviews").json() == []
+
+
+def test_my_review_says_whether_i_reviewed_the_swap(world):
+    request_id = _completed(world)
+    path = f"/swaps/requests/{request_id}/my-review"
+
+    assert world.call("GET", path, "buyer").json() == {"reviewed": False, "review": None}
+
+    _review(world, request_id, "buyer", stars=4, text="Nice")
+
+    mine = world.call("GET", path, "buyer").json()
+    assert mine["reviewed"] is True
+    assert mine["review"]["stars"] == 4 and mine["review"]["text"] == "Nice"
+    assert world.call("GET", path, "owner").json()["reviewed"] is False
+
+
+def test_my_review_is_only_for_the_two_people_in_the_swap(world):
+    request_id = _completed(world)
+    path = f"/swaps/requests/{request_id}/my-review"
+
+    assert world.call("GET", path, "third").status_code == 403
+    assert world.call("GET", path).status_code == 401
+
+
+def test_my_review_of_an_unknown_swap_is_404(world):
+    from bson import ObjectId
+
+    assert world.call("GET", f"/swaps/requests/{ObjectId()}/my-review", "buyer").status_code == 404
+
+
+def test_history_marks_which_completed_swaps_i_reviewed(world):
+    request_id = _completed(world)
+
+    def flag(user):
+        history = world.call("GET", "/swaps/history", user).json()
+        return next(s for s in history if s["id"] == request_id)["reviewed_by_me"]
+
+    assert flag("buyer") is False and flag("owner") is False
+    _review(world, request_id, "buyer")
+    assert flag("buyer") is True and flag("owner") is False
+
+
+def test_history_has_no_review_flag_on_swaps_that_didnt_complete(world):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+    assert world.decline(request_id).status_code == 200
+
+    history = world.call("GET", "/swaps/history", "buyer").json()
+    swap = next(s for s in history if s["id"] == request_id)
+    assert "reviewed_by_me" not in swap
