@@ -5,21 +5,21 @@ import { Star } from '@/components/icons';
 /**
  * RatingDisplay Component
  * 
- * Displays average rating and total count for a user.
- * Format: "X.X ⭐ (N ratings)" or "X.X ⭐ (1 rating)"
+ * Displays a user's average stars and how many swap reviews it comes from.
+ * Format: "X.X (N reviews)" or "X.X (1 review)"
  */
 export default function RatingDisplay({ averageRating, totalRatings }) {
   if (!averageRating || totalRatings === 0) {
     return (
       <span className="text-swapcircle-secondary text-sm">
-        No ratings yet
+        No reviews yet
       </span>
     );
   }
 
   const countText = totalRatings === 1
-    ? '(1 rating)'
-    : `(${totalRatings} ratings)`;
+    ? '(1 review)'
+    : `(${totalRatings} reviews)`;
 
   return (
     <span className="text-swapcircle-secondary text-sm flex items-center gap-1">
