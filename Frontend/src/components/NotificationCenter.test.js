@@ -29,6 +29,13 @@ const notifications = [
     read: false,
   },
   {
+    id: 'n5',
+    event_type: 'review_prompt',
+    request_id: 'req_42',
+    message: 'How was your swap with Alice?',
+    read: false,
+  },
+  {
     id: 'n2',
     event_type: 'swap_expired',
     message: 'Your swap for "Olive jacket" expired because no pickup was agreed.',
@@ -48,6 +55,13 @@ jest.mock('@/contexts/NotificationContext', () => ({
 
 describe('NotificationCenter', () => {
   afterEach(() => push.mockClear())
+
+  test('a review prompt opens History with that swap\'s review prompt', async () => {
+    render(<NotificationCenter />)
+    await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
+    await userEvent.click(screen.getByText('How was your swap with Alice?'))
+    expect(push).toHaveBeenCalledWith('/profile?tab=history&review=req_42')
+  })
 
   test('a pickup notification opens its conversation', async () => {
     render(<NotificationCenter />)

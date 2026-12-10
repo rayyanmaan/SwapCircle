@@ -160,4 +160,125 @@ describe('SwapHistory', () => {
       ).toBeInTheDocument()
     )
   })
+
+  describe('reviews', () => {
+    // The signed-in user in these tests is user_1.
+    const alice = { id: 'user_1', username: 'alice', full_name: 'Alice' }
+    const bob = { id: 'owner_1', username: 'bob', full_name: 'Bob Patel' }
+    const sam = { id: 'buyer_2', username: 'sam', full_name: 'Sam Lee' }
+
+    function swap(overrides = {}) {
+      return {
+        id: 'req_1',
+        status: 'completed',
+        requester_id: 'user_1',
+        requester: alice,
+        owner_id: 'owner_1',
+        owner: bob,
+        item: { id: 'item_1', title: 'Olive jacket', images: [], owner_id: 'owner_1' },
+        credits_required: 3,
+        completed_at: new Date().toISOString(),
+        reviewed_by_me: false,
+        ...overrides,
+      }
+    }
+
+    // user_1 as the owner, with Sam as the buyer
+    function ownedSwap(overrides = {}) {
+      return swap({
+        requester_id: 'buyer_2',
+        requester: sam,
+        owner_id: 'user_1',
+        owner: alice,
+        item: { id: 'item_1', title: 'Olive jacket', images: [], owner_id: 'user_1' },
+        ...overrides,
+      })
+    }
+
+    async function renderHistory(swaps) {
+      const { itemsAPI } = require('@/services/api')
+      itemsAPI.getSwapHistory = jest.fn().mockResolvedValue(swaps)
+      localStorage.setItem('token', 'fake-token')
+      localStorage.setItem('user', JSON.stringify({ id: 'user_1' }))
+      renderWithProviders(<SwapHistory />)
+      await waitFor(() => expect(screen.getByText('Olive jacket')).toBeInTheDocument())
+    }
+
+    afterEach(() => {
+      localStorage.clear()
+      window.history.replaceState(null, '', '/')
+    })
+
+    test('a completed swap I have not reviewed offers Leave a review', async () => {
+      await renderHistory([swap()])
+      expect(screen.getByRole('button', { name: 'Leave a review' })).toBeInTheDocument()
+    })
+
+    test('a swap I already reviewed does not', async () => {
+      await renderHistory([swap({ reviewed_by_me: true })])
+      expect(screen.queryByRole('button', { name: 'Leave a review' })).not.toBeInTheDocument()
+    })
+
+    test.each(['declined_at_pickup', 'expired'])('a %s swap does not', async (status) => {
+      await renderHistory([swap({ status, reviewed_by_me: undefined })])
+      expect(screen.queryByRole('button', { name: 'Leave a review' })).not.toBeInTheDocument()
+    })
+
+    test('the buyer is asked about the owner', async () => {
+      await renderHistory([swap()])
+      await userEvent.click(screen.getByRole('button', { name: 'Leave a review' }))
+      expect(screen.getByRole('dialog', { name: 'How was your swap with Bob Patel?' })).toBeInTheDocument()
+    })
+
+    test('the owner is asked about the buyer', async () => {
+      await renderHistory([ownedSwap()])
+      await userEvent.click(screen.getByRole('button', { name: 'Leave a review' }))
+      expect(screen.getByRole('dialog', { name: 'How was your swap with Sam Lee?' })).toBeInTheDocument()
+    })
+
+    test('after posting, the swap stops offering a review', async () => {
+      const { ratingAPI } = require('@/services/api')
+      await renderHistory([swap()])
+      await userEvent.click(screen.getByRole('button', { name: 'Leave a review' }))
+      await userEvent.click(screen.getByRole('radio', { name: '4 stars' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Post review' }))
+
+      expect(ratingAPI.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ swapRequestId: 'req_1', stars: 4 })
+      )
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Leave a review' })).not.toBeInTheDocument()
+      )
+    })
+
+    test('a swap already reviewed elsewhere stops offering a review too', async () => {
+      const { ratingAPI } = require('@/services/api')
+      ratingAPI.createReview.mockRejectedValueOnce(Object.assign(new Error('Already'), { status: 409 }))
+      await renderHistory([swap()])
+      await userEvent.click(screen.getByRole('button', { name: 'Leave a review' }))
+      await userEvent.click(screen.getByRole('radio', { name: '4 stars' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Post review' }))
+
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Leave a review' })).not.toBeInTheDocument()
+      )
+    })
+
+    test('opening History from a review prompt opens that swap\'s prompt once', async () => {
+      window.history.replaceState(null, '', '/profile?tab=history&review=req_1')
+      await renderHistory([ownedSwap()])
+
+      expect(
+        await screen.findByRole('dialog', { name: 'How was your swap with Sam Lee?' })
+      ).toBeInTheDocument()
+      expect(window.location.search).toBe('?tab=history')
+    })
+
+    test('a review prompt for a swap I already reviewed opens nothing', async () => {
+      window.history.replaceState(null, '', '/profile?tab=history&review=req_1')
+      await renderHistory([ownedSwap({ reviewed_by_me: true })])
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
 })
