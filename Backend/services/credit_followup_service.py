@@ -16,9 +16,10 @@ top-up), a follow-up is saved in `credit_followups` before the change is
 tried and removed once it's done:
 - "add": add the credits (a paid top-up). Safe to repeat.
 - "release_hold": the hold on a request that might not have been created.
-  Once the request exists, the hold is legitimate and nothing is done. If it
-  was never created and the hold was taken, it's given back under the
-  request's refund reference.
+  Once the request exists, the hold and the item's reservation are
+  legitimate and nothing is done. If it was never created, the hold is given
+  back (if it was taken) under the request's refund reference, and the item
+  is released if it's still reserved for that request.
 """
 
 from datetime import datetime, timedelta
@@ -129,6 +130,7 @@ async def record_release_hold(
     hold_reference: str,
     refund_reference: str,
     description: str,
+    item_id: Optional[str] = None,
 ) -> None:
     """Save the intent before taking a request's hold. Raises if it couldn't
     be saved, in which case the hold must not be taken."""
@@ -138,6 +140,7 @@ async def record_release_hold(
             "user_id": user_id,
             "amount": amount,
             "request_id": request_id,
+            "item_id": item_id,
             "hold_reference": hold_reference,
             "reference_id": refund_reference,
             "description": description,
@@ -180,8 +183,10 @@ async def _finish_followup(followup: Dict[str, Any]) -> None:
     elif followup["kind"] == "release_hold":
         from services import swap_service
 
+        from services import storage_service
+
         if await swap_service.get_swap_request(followup["request_id"]):
-            return  # the request was made, so its hold stands
+            return  # the request was made, so its hold and reservation stand
         if await credit_service.credit_reference_applied(
             followup["user_id"], followup["hold_reference"]
         ):
@@ -190,6 +195,11 @@ async def _finish_followup(followup: Dict[str, Any]) -> None:
                 amount=followup["amount"],
                 description=followup["description"],
                 reference_id=followup["reference_id"],
+            )
+        if followup.get("item_id"):
+            # Only this request's reservation; a newer buyer's is left alone.
+            await storage_service.release_item_reservation(
+                followup["item_id"], followup["request_id"]
             )
 
 

@@ -271,6 +271,7 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
             user_id=user_id,
             amount=credits_required,
             request_id=new_request_id,
+            item_id=item_id,
             hold_reference=hold_reference,
             refund_reference=hold_refund_reference,
             description=hold_refund_description,
@@ -319,28 +320,50 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
             owner_id=item_owner_id,
             request_id=new_request_id,
         )
-    except Exception:
+    except Exception as create_exc:
+        # The request may have been saved even though the call reported an
+        # error (a lost reply), so look it up before undoing anything.
         try:
-            await credit_service.refund_credits(
-                user_id=user_id,
-                amount=credits_required,
-                description=hold_refund_description,
-                reference_id=hold_refund_reference,
-            )
-        except Exception as refund_exc:
-            # The saved follow-up gives the credits back on the next job run.
+            existing = await swap_service.get_swap_request(new_request_id)
+        except Exception as lookup_exc:
+            # Can't tell: keep the hold and the reservation. The saved
+            # follow-up settles it on the next job run, giving both back only
+            # if the request doesn't exist.
+            print(f"WARNING: could not check whether request {new_request_id} was saved: {lookup_exc}")
             raise HTTPException(
                 status_code=500,
                 detail=(
-                    "Swap request failed. Your credits will be returned within a few minutes."
+                    "We couldn't confirm your request. If it wasn't saved, your "
+                    "credits will be returned within a few minutes."
                 ),
-            ) from refund_exc
-        await credit_followup_service.clear(hold_refund_reference)
-
-        # Revert item status to available since reservation failed downstream
-        it["status"] = "available"
-        await storage_service.upsert_item(it)
-        raise
+            ) from create_exc
+        if existing:
+            print(f"WARNING: request {new_request_id} was saved but reported an error: {create_exc}")
+            swap_request = existing
+        else:
+            # Not saved: put the item back (only this request's reservation)
+            # and give the hold back.
+            try:
+                await storage_service.release_item_reservation(item_id, new_request_id)
+            except Exception as release_exc:
+                print(f"WARNING: could not release item {item_id}; the job will: {release_exc}")
+            try:
+                await credit_service.refund_credits(
+                    user_id=user_id,
+                    amount=credits_required,
+                    description=hold_refund_description,
+                    reference_id=hold_refund_reference,
+                )
+            except Exception as refund_exc:
+                # The saved follow-up gives the credits back on the next job run.
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "Swap request failed. Your credits will be returned within a few minutes."
+                    ),
+                ) from refund_exc
+            await credit_followup_service.clear(hold_refund_reference)
+            raise create_exc
 
     # The request exists, so its hold stands; the follow-up isn't needed.
     await credit_followup_service.clear(hold_refund_reference)

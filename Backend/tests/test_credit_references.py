@@ -631,3 +631,95 @@ def test_a_topup_that_worked_leaves_no_followup(client, mock_token):
     ):
         assert _topup(client, mock_token).status_code == 200
     assert db["credit_followups"].docs == []
+
+
+# ---- a request whose save reported an error ----------------------------------------
+
+
+def _save_then_lose_reply():
+    from services import swap_service
+
+    real_create = swap_service.create_swap_request
+
+    async def save_then_raise(**kwargs):
+        await real_create(**kwargs)
+        raise RuntimeError("insert reply lost")
+
+    return patch.object(swap_service, "create_swap_request", side_effect=save_then_raise)
+
+
+def _lookup_fails():
+    return patch(
+        "routes.swap_routes.swap_service.get_swap_request",
+        AsyncMock(side_effect=RuntimeError("db down")),
+    )
+
+
+def test_a_request_saved_but_reported_as_an_error_goes_ahead_with_its_hold(world):
+    with _save_then_lose_reply():
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 200
+    assert len(_requests(world)) == 1
+    assert world.balances["buyer"] == 7.0
+    assert world.item_doc()["status"] == "pending"
+    _finish_followups()
+    assert world.balances["buyer"] == 7.0
+    assert world.db["credit_followups"].docs == []
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_an_unconfirmed_request_save_is_settled_by_the_job(world, saved):
+    """Neither the save nor the lookup could say whether the request exists:
+    the route keeps the hold and the reservation, and the job gives both back
+    only if the request isn't there."""
+    failing_save = (
+        _save_then_lose_reply()
+        if saved
+        else patch("services.swap_service.create_swap_request", AsyncMock(side_effect=RuntimeError("down")))
+    )
+    with failing_save, _lookup_fails():
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 500
+    assert world.balances["buyer"] == 7.0
+    assert world.item_doc()["status"] == "pending"
+
+    _finish_followups()
+    if saved:
+        assert world.balances["buyer"] == 7.0
+        assert world.item_doc()["status"] == "pending"
+        assert len(_requests(world)) == 1
+    else:
+        assert world.balances["buyer"] == 10.0
+        assert world.item_doc()["status"] == "available"
+    assert world.db["credit_followups"].docs == []
+
+
+def test_a_failed_request_and_refund_release_the_item_and_the_job_refunds(world):
+    with patch(
+        "services.swap_service.create_swap_request", AsyncMock(side_effect=RuntimeError("insert failed"))
+    ), patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("refund failed"))):
+        assert world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer").status_code == 500
+
+    assert world.item_doc()["status"] == "available"
+    _finish_followups()
+    assert world.balances["buyer"] == 10.0
+    assert world.item_doc()["status"] == "available"
+
+
+def test_the_job_never_releases_a_newer_buyers_reservation(world):
+    """The failed request's item was released and reserved by someone else
+    before the job ran: the job refunds the first buyer and leaves the new
+    reservation alone."""
+    with patch(
+        "services.swap_service.create_swap_request", AsyncMock(side_effect=RuntimeError("insert failed"))
+    ), patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("refund failed"))):
+        world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    newer = world.request_swap(user="third")
+    _finish_followups()
+
+    assert world.balances["buyer"] == 10.0
+    assert world.item_doc()["status"] == "pending"
+    assert world.item_doc()["reserved_for_request_id"] == newer
