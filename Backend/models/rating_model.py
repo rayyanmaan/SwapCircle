@@ -6,7 +6,7 @@ They stay in the database but no read counts or shows them.
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 REVIEW_TEXT_MAX = 300
 
@@ -15,7 +15,8 @@ class ReviewCreate(BaseModel):
     """POST /ratings: one review of the other person on a completed swap."""
 
     swap_request_id: str = Field(..., min_length=1)
-    stars: int = Field(..., ge=1, le=5, description="Rating from 1 to 5 stars")
+    # A whole number only: no true/false, "4" or 4.0.
+    stars: StrictInt = Field(..., ge=1, le=5, description="Rating from 1 to 5 stars")
     text: Optional[str] = Field(None, max_length=REVIEW_TEXT_MAX)
 
     @field_validator("text", mode="before")
