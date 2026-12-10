@@ -1,5 +1,6 @@
 """Credit hold: the owner is paid only when the buyer confirms with Got it."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -191,10 +192,12 @@ def test_payout_made_but_reported_an_error_stays_completed(world):
     assert world.balances["buyer"] == 7.0
 
 
-def test_retry_after_an_unconfirmed_payout_pays_once(world):
+def test_an_unconfirmed_payout_keeps_the_swap_completed_and_is_finished_once(world):
     """The payout went through but neither the call nor the check could
-    confirm it, so the swap was reopened; tapping Got it again doesn't pay
-    the owner a second time."""
+    confirm it: the swap stays completed (so it can't be declined at pickup
+    afterwards) and the scheduled job finishes the payout, once."""
+    from services import credit_followup_service
+
     request_id = _approved(world)
     world.add_credits_mock.side_effect = _pay_then_lose_the_reply(world)
     with patch(
@@ -203,13 +206,16 @@ def test_retry_after_an_unconfirmed_payout_pays_once(world):
     ):
         res = world.confirm(request_id)
 
-    assert res.status_code == 500
-    assert world.swap_doc(request_id)["status"] == "approved"
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "completed"
+    assert world.decline(request_id).status_code == 400
+    assert world.db["credit_followups"].docs[0]["reference_id"] == f"swap_payout:{request_id}"
 
     world.add_credits_mock.side_effect = world._add
-    assert world.confirm(request_id).status_code == 200
+    assert asyncio.run(credit_followup_service.run_credit_followups()) == 1
     assert world.payments_to("owner") == [("owner", 3.0, "swap_credit")]
     assert world.balances["owner"] == 13.0
+    assert world.db["credit_followups"].docs == []
 
 
 def test_failed_notification_still_completes_once(world):

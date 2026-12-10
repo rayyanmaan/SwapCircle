@@ -29,6 +29,7 @@ import re
 from services import (
     activity_emails,
     auth_service,
+    credit_followup_service,
     pickup_deadline_service,
     swap_service,
     storage_service,
@@ -83,13 +84,16 @@ def _hold_refund_reference(request_id: str) -> str:
     return f"swap_hold_refund:{request_id}"
 
 
-async def _credit_was_applied(user_id: str, reference_id: str) -> bool:
-    """Whether a credit change tied to this reference went through. False when
-    it can't be checked, so the caller undoes its own steps as before."""
+async def _credit_was_applied(user_id: str, reference_id: str) -> Optional[bool]:
+    """Whether a credit change tied to this reference went through: True or
+    False, or None when it can't be checked. On None the caller must not undo
+    its steps (the change may have been made); it records a follow-up that
+    finishes the change with the same reference (see credit_followup_service)."""
     try:
-        return await credit_service.credit_reference_applied(user_id, reference_id)
-    except Exception:
-        return False
+        return bool(await credit_service.credit_reference_applied(user_id, reference_id))
+    except Exception as exc:
+        print(f"WARNING: could not check credit change {reference_id}: {exc}")
+        return None
 
 
 def _public_user(user: Optional[dict]) -> Optional[dict]:
@@ -254,7 +258,20 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
         await storage_service.upsert_item(it)
         raise HTTPException(status_code=402, detail=str(exc))
     except Exception as exc:
-        if not await _credit_was_applied(user_id, hold_reference):
+        applied = await _credit_was_applied(user_id, hold_reference)
+        if applied is not True:
+            if applied is None:
+                # The hold may have been taken; give it back if it was.
+                await credit_followup_service.record_release_hold(
+                    user_id=user_id,
+                    amount=credits_required,
+                    hold_reference=hold_reference,
+                    refund_reference=_hold_refund_reference(new_request_id),
+                    description=(
+                        f"Credits refunded after failed swap request creation for item: "
+                        f"{it.get('title')}"
+                    ),
+                )
             it["status"] = "available"
             await storage_service.upsert_item(it)
             raise HTTPException(
@@ -497,7 +514,8 @@ async def reject_swap(
             reference_id=refund_reference,
         )
     except Exception as exc:
-        if not await _credit_was_applied(requester_id, refund_reference):
+        applied = await _credit_was_applied(requester_id, refund_reference)
+        if applied is False:
             # Refund failed: put the request back to pending so it can be retried.
             await swap_service.transition_swap_request(
                 request_id,
@@ -507,9 +525,17 @@ async def reject_swap(
             raise HTTPException(
                 status_code=500, detail="Could not refund the credits. Please try again."
             ) from exc
-        # The refund was made even though the call reported an error, so the
-        # request stays rejected.
-        print(f"WARNING: refund for request {request_id} reported an error after it was made: {exc}")
+        if applied is None:
+            # Unknown: the request stays rejected and the refund is finished
+            # by the scheduled job, with the same reference.
+            await credit_followup_service.record_add(
+                user_id=requester_id,
+                amount=credits_required,
+                reference_id=refund_reference,
+                transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+                description=f"Credits refunded for rejected swap request of item: {it.get('title')}",
+            )
+        print(f"WARNING: refund for request {request_id} reported an error: {exc}")
 
     # Email the buyer after the response, now the decline and refund are saved.
     background_tasks.add_task(
@@ -612,7 +638,8 @@ async def cancel_swap(item_id: str, request: Request):
             reference_id=refund_reference,
         )
     except Exception as exc:
-        if not await _credit_was_applied(user_id, refund_reference):
+        applied = await _credit_was_applied(user_id, refund_reference)
+        if applied is False:
             # Refund failed: put the request back to pending so it can be retried.
             await swap_service.transition_swap_request(
                 swap_request.get("id"),
@@ -622,9 +649,17 @@ async def cancel_swap(item_id: str, request: Request):
             raise HTTPException(
                 status_code=500, detail="Could not refund the credits. Please try again."
             ) from exc
-        # The refund was made even though the call reported an error, so the
-        # request stays cancelled.
-        print(f"WARNING: refund for request {swap_request.get('id')} reported an error after it was made: {exc}")
+        if applied is None:
+            # Unknown: the request stays cancelled and the refund is finished
+            # by the scheduled job, with the same reference.
+            await credit_followup_service.record_add(
+                user_id=user_id,
+                amount=credits_required,
+                reference_id=refund_reference,
+                transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+                description=f"Credits refunded for cancelled swap request of item: {it.get('title')}",
+            )
+        print(f"WARNING: refund for request {swap_request.get('id')} reported an error: {exc}")
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)
@@ -738,7 +773,19 @@ async def confirm_swap(
             reference_id=payout_reference,
         )
     except Exception as exc:
-        if not await _credit_was_applied(owner_id, payout_reference):
+        applied = await _credit_was_applied(owner_id, payout_reference)
+        if applied is None:
+            # Unknown: the swap stays completed (reopening it could let it be
+            # declined after the owner was paid) and the payout is finished by
+            # the scheduled job, with the same reference.
+            await credit_followup_service.record_add(
+                user_id=owner_id,
+                amount=credits_required,
+                reference_id=payout_reference,
+                transaction_type=TRANSACTION_TYPE_SWAP_CREDIT,
+                description=f"Credits received from completed swap of item: {item_title}",
+            )
+        elif not applied:
             # Payment failed: undo the item and the request so nothing is half done.
             if it:
                 await storage_service.upsert_item({**it, "status": "pending"})

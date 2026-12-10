@@ -340,6 +340,7 @@ async def ensure_credit_indexes() -> None:
             unique=True,
             partialFilterExpression={"operation_id": {"$type": "string"}},
         )
+        await get_db()["credit_followups"].create_index("reference_id", unique=True)
     except Exception as exc:
         print(f"[credit_service] ensure_credit_indexes failed (non-fatal): {exc}")
 

@@ -298,20 +298,103 @@ def test_a_cancel_refund_made_but_reported_as_an_error_keeps_the_request_cancell
     assert world.balances["buyer"] == 10.0
 
 
-def test_an_unconfirmed_reject_refund_then_a_cancel_refunds_once(world):
-    """The reject's refund went through but couldn't be confirmed, so the
-    request went back to pending; cancelling it then doesn't refund again."""
-    request_id = world.request_swap()
-    with patch("services.credit_service.refund_credits", _refund_then_lose_the_reply(world)), patch(
+def _check_fails():
+    return patch(
         "services.credit_service.credit_reference_applied",
         AsyncMock(side_effect=RuntimeError("db down")),
-    ):
-        assert _reject(world, request_id).status_code == 500
-    assert world.swap_doc(request_id)["status"] == "pending"
+    )
 
-    assert _cancel(world).status_code == 200
+
+def _finish_followups():
+    from services import credit_followup_service
+
+    return asyncio.run(credit_followup_service.run_credit_followups())
+
+
+@pytest.mark.parametrize("refund_lands", [True, False])
+def test_an_unconfirmed_reject_refund_keeps_the_request_closed_and_refunds_once(world, refund_lands):
+    """Neither the refund call nor the check could say whether the refund
+    went through: the request stays rejected, so it can't be approved and
+    paid for unfunded, and the scheduled job finishes the refund, once."""
+    request_id = world.request_swap()
+    failing = (
+        _refund_then_lose_the_reply(world)
+        if refund_lands
+        else AsyncMock(side_effect=RuntimeError("db down"))
+    )
+    with patch("services.credit_service.refund_credits", failing), _check_fails():
+        assert _reject(world, request_id).status_code == 200
+
+    assert world.swap_doc(request_id)["status"] == "rejected"
+    assert world.approve(request_id).status_code == 400
+    assert world.confirm(request_id).status_code == 400
+    assert _cancel(world).status_code == 404
+
+    assert _finish_followups() == 1
+    assert _finish_followups() == 0
+    assert world.balances["buyer"] == 10.0
+    assert world.balances["owner"] == 10.0
+    assert len(world.refunds_to("buyer")) == 1
+
+
+def test_an_unconfirmed_cancel_refund_keeps_the_request_closed_and_refunds_once(world):
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", _refund_then_lose_the_reply(world)), _check_fails():
+        assert _cancel(world).status_code == 200
+
+    assert world.swap_doc(request_id)["status"] == "cancelled"
+    assert world.approve(request_id).status_code == 400
+    _finish_followups()
     assert world.balances["buyer"] == 10.0
     assert len(world.refunds_to("buyer")) == 1
+
+
+@pytest.mark.parametrize("hold_lands", [True, False])
+def test_an_unconfirmed_hold_is_given_back_only_if_it_was_taken(world, hold_lands):
+    async def maybe_take_then_fail(**kwargs):
+        if hold_lands:
+            await world._deduct(**kwargs)
+        raise RuntimeError("reply lost")
+
+    with patch(
+        "services.credit_service.deduct_credits", AsyncMock(side_effect=maybe_take_then_fail)
+    ), _check_fails():
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 500
+    assert _requests(world) == []
+    assert world.item_doc()["status"] == "available"
+
+    _finish_followups()
+    assert world.balances["buyer"] == 10.0
+    assert len(world.refunds_to("buyer")) == (1 if hold_lands else 0)
+
+
+def test_a_followup_that_fails_stays_for_the_next_run(world):
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails():
+        _reject(world, request_id)
+
+    world.refund_mock.side_effect = RuntimeError("still down")
+    with patch("services.credit_service.add_credits", AsyncMock(side_effect=RuntimeError("still down"))):
+        assert _finish_followups() == 0
+    assert len(world.db["credit_followups"].docs) == 1
+
+    assert _finish_followups() == 1
+    assert world.balances["buyer"] == 10.0
+
+
+def test_an_unconfirmed_topup_records_a_followup_and_says_the_payment_went_through(client, mock_token):
+    recorded = AsyncMock()
+    with patch(
+        "services.credit_service.add_credits", new_callable=AsyncMock, side_effect=RuntimeError("reply lost")
+    ), _check_fails(), patch("services.credit_followup_service.record_add", recorded):
+        res = _topup(client, mock_token)
+
+    assert res.status_code == 500
+    assert "payment went through" in res.json()["detail"]
+    assert recorded.call_args.kwargs["reference_id"].startswith("topup:")
+    assert recorded.call_args.kwargs["amount"] == 5.0
 
 
 def test_a_failed_request_creation_ties_its_refund_to_the_request(world):
@@ -324,3 +407,30 @@ def test_a_failed_request_creation_ties_its_refund_to_the_request(world):
     ref = world.refund_mock.call_args.kwargs["reference_id"]
     assert ref.startswith("swap_hold_refund:")
     assert world.balances["buyer"] == 10.0
+
+
+def test_the_scheduled_job_finishes_credit_followups(world):
+    from services import scheduler
+
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails():
+        _reject(world, request_id)
+    assert world.balances["buyer"] == 7.0
+
+    asyncio.run(scheduler.run_scheduled_jobs())
+
+    assert world.balances["buyer"] == 10.0
+    assert world.db["credit_followups"].docs == []
+
+
+def test_followups_failing_never_stops_the_rest_of_the_job(monkeypatch):
+    from services import credit_followup_service, pickup_deadline_service, pickup_reminder_service, scheduler
+
+    ran = []
+    monkeypatch.setattr(pickup_reminder_service, "run_due_reminders", AsyncMock(side_effect=lambda now: ran.append("reminders")))
+    monkeypatch.setattr(pickup_deadline_service, "run_pickup_deadlines", AsyncMock(side_effect=lambda now: ran.append("deadlines")))
+    monkeypatch.setattr(pickup_deadline_service, "run_deadline_emails", AsyncMock(side_effect=lambda now: ran.append("emails")))
+    monkeypatch.setattr(credit_followup_service, "run_credit_followups", AsyncMock(side_effect=RuntimeError("down")))
+
+    asyncio.run(scheduler.run_scheduled_jobs())
+    assert ran == ["reminders", "deadlines", "emails"]
