@@ -240,3 +240,87 @@ def test_the_monthly_bonus_is_paid_once_when_two_requests_arrive_together():
     assert _credits(db) == 13.0
     assert len(db["transactions"].docs) == 1
     assert db["transactions"].docs[0]["reference_id"].startswith("membership_bonus:")
+
+
+# ---- giving back a pending request's hold: reject, cancel, failed creation -------
+
+
+def _reject(world, request_id):
+    return world.call(
+        "POST", f"/swaps/items/{world.item_id}/requests/{request_id}/reject", "owner"
+    )
+
+
+def _cancel(world):
+    return world.call("POST", f"/swaps/items/{world.item_id}/cancel", "buyer")
+
+
+def _refund_then_lose_the_reply(world):
+    async def refund_then_raise(**kwargs):
+        await world._refund(**kwargs)
+        raise RuntimeError("reply lost")
+
+    return AsyncMock(side_effect=refund_then_raise)
+
+
+def test_reject_and_cancel_tie_the_refund_to_the_request(world):
+    first = world.request_swap()
+    assert _reject(world, first).status_code == 200
+    second = world.request_swap()
+    assert _cancel(world).status_code == 200
+
+    refs = [c.kwargs["reference_id"] for c in world.refund_mock.call_args_list]
+    assert refs == [f"swap_hold_refund:{first}", f"swap_hold_refund:{second}"]
+
+
+def test_a_reject_refund_made_but_reported_as_an_error_keeps_the_request_rejected(world):
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", _refund_then_lose_the_reply(world)):
+        res = _reject(world, request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "rejected"
+    assert world.balances["buyer"] == 10.0
+    assert _reject(world, request_id).status_code == 400
+    assert _cancel(world).status_code == 404
+    assert world.balances["buyer"] == 10.0
+
+
+def test_a_cancel_refund_made_but_reported_as_an_error_keeps_the_request_cancelled(world):
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", _refund_then_lose_the_reply(world)):
+        res = _cancel(world)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "cancelled"
+    assert world.balances["buyer"] == 10.0
+    assert _cancel(world).status_code == 404
+    assert world.balances["buyer"] == 10.0
+
+
+def test_an_unconfirmed_reject_refund_then_a_cancel_refunds_once(world):
+    """The reject's refund went through but couldn't be confirmed, so the
+    request went back to pending; cancelling it then doesn't refund again."""
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", _refund_then_lose_the_reply(world)), patch(
+        "services.credit_service.credit_reference_applied",
+        AsyncMock(side_effect=RuntimeError("db down")),
+    ):
+        assert _reject(world, request_id).status_code == 500
+    assert world.swap_doc(request_id)["status"] == "pending"
+
+    assert _cancel(world).status_code == 200
+    assert world.balances["buyer"] == 10.0
+    assert len(world.refunds_to("buyer")) == 1
+
+
+def test_a_failed_request_creation_ties_its_refund_to_the_request(world):
+    with patch(
+        "services.swap_service.create_swap_request", AsyncMock(side_effect=RuntimeError("db down"))
+    ):
+        with pytest.raises(RuntimeError):
+            world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    ref = world.refund_mock.call_args.kwargs["reference_id"]
+    assert ref.startswith("swap_hold_refund:")
+    assert world.balances["buyer"] == 10.0

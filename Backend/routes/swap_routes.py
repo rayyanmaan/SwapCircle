@@ -76,6 +76,13 @@ def _hold_reference(request_id: str) -> str:
     return f"swap_hold:{request_id}"
 
 
+def _hold_refund_reference(request_id: str) -> str:
+    """Ties giving back a pending request's hold to the request. Shared by
+    reject, cancel and a failed request creation, so the hold is given back at
+    most once whichever of them gets there."""
+    return f"swap_hold_refund:{request_id}"
+
+
 async def _credit_was_applied(user_id: str, reference_id: str) -> bool:
     """Whether a credit change tied to this reference went through. False when
     it can't be checked, so the caller undoes its own steps as before."""
@@ -275,6 +282,7 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
                     f"Credits refunded after failed swap request creation for item: "
                     f"{it.get('title')}"
                 ),
+                reference_id=_hold_refund_reference(new_request_id),
             )
         except Exception as refund_exc:
             # Surface a clear failure so we don't silently lose credits
@@ -479,23 +487,29 @@ async def reject_swap(
         )
 
     # Refund the credits that were held when request was made
+    refund_reference = _hold_refund_reference(request_id)
     try:
         await credit_service.refund_credits(
             user_id=requester_id,
             amount=credits_required,
             transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
             description=f"Credits refunded for rejected swap request of item: {it.get('title')}",
+            reference_id=refund_reference,
         )
     except Exception as exc:
-        # Refund failed: put the request back to pending so it can be retried.
-        await swap_service.transition_swap_request(
-            request_id,
-            SwapRequestStatus.REJECTED.value,
-            SwapRequestStatus.PENDING.value,
-        )
-        raise HTTPException(
-            status_code=500, detail="Could not refund the credits. Please try again."
-        ) from exc
+        if not await _credit_was_applied(requester_id, refund_reference):
+            # Refund failed: put the request back to pending so it can be retried.
+            await swap_service.transition_swap_request(
+                request_id,
+                SwapRequestStatus.REJECTED.value,
+                SwapRequestStatus.PENDING.value,
+            )
+            raise HTTPException(
+                status_code=500, detail="Could not refund the credits. Please try again."
+            ) from exc
+        # The refund was made even though the call reported an error, so the
+        # request stays rejected.
+        print(f"WARNING: refund for request {request_id} reported an error after it was made: {exc}")
 
     # Email the buyer after the response, now the decline and refund are saved.
     background_tasks.add_task(
@@ -589,22 +603,28 @@ async def cancel_swap(item_id: str, request: Request):
         )
 
     # Refund the credits that were held when request was made
+    refund_reference = _hold_refund_reference(swap_request.get("id"))
     try:
         await credit_service.refund_credits(
             user_id=user_id,
             amount=credits_required,
             description=f"Credits refunded for cancelled swap request of item: {it.get('title')}",
+            reference_id=refund_reference,
         )
     except Exception as exc:
-        # Refund failed: put the request back to pending so it can be retried.
-        await swap_service.transition_swap_request(
-            swap_request.get("id"),
-            SwapRequestStatus.CANCELLED.value,
-            SwapRequestStatus.PENDING.value,
-        )
-        raise HTTPException(
-            status_code=500, detail="Could not refund the credits. Please try again."
-        ) from exc
+        if not await _credit_was_applied(user_id, refund_reference):
+            # Refund failed: put the request back to pending so it can be retried.
+            await swap_service.transition_swap_request(
+                swap_request.get("id"),
+                SwapRequestStatus.CANCELLED.value,
+                SwapRequestStatus.PENDING.value,
+            )
+            raise HTTPException(
+                status_code=500, detail="Could not refund the credits. Please try again."
+            ) from exc
+        # The refund was made even though the call reported an error, so the
+        # request stays cancelled.
+        print(f"WARNING: refund for request {swap_request.get('id')} reported an error after it was made: {exc}")
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)
