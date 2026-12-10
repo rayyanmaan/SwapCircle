@@ -66,6 +66,18 @@ def credits_phrase(amount) -> str:
     return f"{text} credit" if text == "1" else f"{text} credits"
 
 
+def _payout_reference(request_id: str) -> str:
+    """Ties the owner's payout to the swap, so it can only be made once."""
+    return f"swap_payout:{request_id}"
+
+
+async def _payout_was_made(owner_id: str, reference_id: str) -> bool:
+    try:
+        return await credit_service.credit_reference_applied(owner_id, reference_id)
+    except Exception:
+        return False
+
+
 def _public_user(user: Optional[dict]) -> Optional[dict]:
     """The small, public slice of a user that swap listings show."""
     if not user:
@@ -681,21 +693,28 @@ async def confirm_swap(
                 status_code=500, detail="Could not complete the swap. Please try again."
             ) from exc
 
+    payout_reference = _payout_reference(request_id)
     try:
+        # Tied to this swap, so the owner is only ever paid once for it.
         await credit_service.add_credits(
             user_id=owner_id,
             amount=credits_required,
             transaction_type=TRANSACTION_TYPE_SWAP_CREDIT,
             description=f"Credits received from completed swap of item: {item_title}",
+            reference_id=payout_reference,
         )
     except Exception as exc:
-        # Payment failed: undo the item and the request so nothing is half done.
-        if it:
-            await storage_service.upsert_item({**it, "status": "pending"})
-        await _reopen_request()
-        raise HTTPException(
-            status_code=500, detail="Could not complete the swap. Please try again."
-        ) from exc
+        if not await _payout_was_made(owner_id, payout_reference):
+            # Payment failed: undo the item and the request so nothing is half done.
+            if it:
+                await storage_service.upsert_item({**it, "status": "pending"})
+            await _reopen_request()
+            raise HTTPException(
+                status_code=500, detail="Could not complete the swap. Please try again."
+            ) from exc
+        # The credits were added even though the call reported an error (for
+        # example a lost reply), so the swap stays completed and paid.
+        print(f"WARNING: payout for swap {request_id} reported an error after it was made: {exc}")
 
     # Email the owner after the response, now the swap is completed and paid.
     background_tasks.add_task(

@@ -358,6 +358,16 @@ async def has_transaction_with_reference(reference_id: str) -> bool:
     return found is not None
 
 
+async def credit_reference_applied(user_id: str, reference_id: str) -> bool:
+    """Whether credits tied to this reference were added to the user's balance
+    (see add_credits_once), even if the call that added them reported an error."""
+    db = get_db()
+    user = await db["users"].find_one(
+        {**_user_filter(user_id), "applied_credit_refs": reference_id}
+    )
+    return user is not None
+
+
 async def get_user_balance(user_id: str) -> float:
     """Calculate user's current balance from transaction history.
 
@@ -517,12 +527,29 @@ async def get_user_transactions(user_id: str) -> List[Dict[str, Any]]:
         A list of transaction dictionaries, sorted by creation date (newest first)
     """
     db = get_db()
+    try:
+        await flush_pending_ledger(db, user_id)
+    except Exception as exc:
+        print(f"WARNING: could not write pending ledger entries for {user_id}: {exc}")
     transactions_collection = db["transactions"]
 
     cursor = transactions_collection.find({"user_id": user_id}).sort("created_at", -1)
-    transactions = await cursor.to_list(length=None)
+    transactions = [_convert_id(t) for t in await cursor.to_list(length=None)]
 
-    return [_convert_id(t) for t in transactions]
+    # Changes whose ledger entry is still pending already count in the balance,
+    # so they're listed too.
+    written = {t.get("operation_id") for t in transactions if t.get("operation_id")}
+    user = await db["users"].find_one(_user_filter(user_id))
+    pending = [
+        dict(e)
+        for e in (user or {}).get("pending_ledger") or []
+        if e.get("operation_id") not in written
+    ]
+    if pending:
+        transactions = sorted(
+            transactions + pending, key=lambda t: t.get("created_at") or "", reverse=True
+        )
+    return transactions
 
 
 async def sync_user_credits_from_transactions(user_id: str) -> float:

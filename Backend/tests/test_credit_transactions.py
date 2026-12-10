@@ -297,3 +297,67 @@ def test_an_entry_written_at_the_same_moment_by_another_call_is_not_an_error():
     assert _run(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit")) == 13.0
     assert len(_ledger(db)) == 1
     assert not _user(db)["pending_ledger"]
+
+
+# ---- credits tied to a reference, and history --------------------------------
+
+
+def _run_on(db, coro_fn):
+    async def go():
+        with patch.object(credit_service, "_get_db_optional", return_value=db), patch.object(
+            credit_service, "get_db", return_value=db
+        ), patch("services.credit_service.get_db", return_value=db):
+            return await coro_fn()
+
+    return asyncio.run(go())
+
+
+def test_a_referenced_payout_whose_reply_was_lost_is_not_repeated_on_retry():
+    db = _world(STANDALONE)
+    real_update = db["users"].update_one
+    lost = {"left": 1}
+
+    async def write_then_lose_reply(*args, **kwargs):
+        result = await real_update(*args, **kwargs)
+        if lost["left"]:
+            lost["left"] -= 1
+            raise RuntimeError("write result lost")
+        return result
+
+    db["users"].update_one = write_then_lose_reply
+    payout = lambda: credit_service.add_credits(
+        USER_ID, 3.0, "swap_credit", reference_id="swap_payout:r1"
+    )
+
+    with pytest.raises(RuntimeError, match="write result lost"):
+        _run_on(db, payout)
+    assert _run_on(db, lambda: credit_service.credit_reference_applied(USER_ID, "swap_payout:r1"))
+
+    assert _run_on(db, payout) == 13.0
+    assert _user(db)["credits"] == 13.0
+    assert len(_ledger(db)) == 1
+
+
+def test_an_unapplied_reference_is_reported_as_not_applied():
+    db = _world(STANDALONE)
+    assert not _run_on(db, lambda: credit_service.credit_reference_applied(USER_ID, "swap_payout:r1"))
+
+
+def test_history_lists_a_change_whose_ledger_entry_is_still_pending():
+    db = _world(STANDALONE)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("ledger temporarily down")
+
+    real_insert = db["transactions"].insert_one
+    db["transactions"].insert_one = down
+    _run_on(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit"))
+
+    history = _run_on(db, lambda: credit_service.get_user_transactions(USER_ID))
+    assert [e["amount"] for e in history] == [3.0]
+
+    # Once the ledger is back, opening history writes the entry, still listed once.
+    db["transactions"].insert_one = real_insert
+    history = _run_on(db, lambda: credit_service.get_user_transactions(USER_ID))
+    assert [e["amount"] for e in history] == [3.0]
+    assert len(_ledger(db)) == 1 and not _user(db)["pending_ledger"]

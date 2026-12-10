@@ -47,6 +47,8 @@ def _matches_value(actual, cond) -> bool:
             if op == "$exists" and (actual is not None) != bool(arg):
                 return False
         return True
+    if isinstance(actual, list) and not isinstance(cond, list):
+        return cond in actual  # like Mongo: equality matches an array element
     return actual == cond
 
 

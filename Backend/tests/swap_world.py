@@ -133,6 +133,12 @@ class SwapWorld:
         )
         self._stack.enter_context(
             patch(
+                "services.credit_service.credit_reference_applied",
+                AsyncMock(side_effect=lambda user_id, ref: ref in self.applied_references),
+            )
+        )
+        self._stack.enter_context(
+            patch(
                 "services.credit_service.has_transaction_with_reference",
                 AsyncMock(side_effect=self._has_reference),
             )

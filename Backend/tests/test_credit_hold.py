@@ -157,6 +157,61 @@ def test_item_write_failure_pays_nobody_and_can_be_retried(world):
     assert world.swap_doc(request_id)["status"] == "completed"
 
 
+def test_payout_is_tied_to_the_swap(world):
+    request_id = _approved(world)
+
+    assert world.confirm(request_id).status_code == 200
+
+    kwargs = world.add_credits_mock.call_args.kwargs
+    assert kwargs["reference_id"] == f"swap_payout:{request_id}"
+
+
+def _pay_then_lose_the_reply(world):
+    async def pay_then_raise(**kwargs):
+        await world._add(**kwargs)
+        raise RuntimeError("reply lost")
+
+    return pay_then_raise
+
+
+def test_payout_made_but_reported_an_error_stays_completed(world):
+    """The credits were added but the call raised: the swap is not reopened,
+    so it can't be declined at pickup (refunding the buyer) after the owner
+    was paid."""
+    request_id = _approved(world)
+    world.add_credits_mock.side_effect = _pay_then_lose_the_reply(world)
+
+    res = world.confirm(request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "completed"
+    assert world.item_doc()["status"] == "swapped"
+    assert world.payments_to("owner") == [("owner", 3.0, "swap_credit")]
+    assert world.decline(request_id).status_code == 400
+    assert world.balances["buyer"] == 7.0
+
+
+def test_retry_after_an_unconfirmed_payout_pays_once(world):
+    """The payout went through but neither the call nor the check could
+    confirm it, so the swap was reopened; tapping Got it again doesn't pay
+    the owner a second time."""
+    request_id = _approved(world)
+    world.add_credits_mock.side_effect = _pay_then_lose_the_reply(world)
+    with patch(
+        "services.credit_service.credit_reference_applied",
+        AsyncMock(side_effect=RuntimeError("db down")),
+    ):
+        res = world.confirm(request_id)
+
+    assert res.status_code == 500
+    assert world.swap_doc(request_id)["status"] == "approved"
+
+    world.add_credits_mock.side_effect = world._add
+    assert world.confirm(request_id).status_code == 200
+    assert world.payments_to("owner") == [("owner", 3.0, "swap_credit")]
+    assert world.balances["owner"] == 13.0
+
+
 def test_failed_notification_still_completes_once(world):
     request_id = _approved(world)
     world.notify_mock.side_effect = RuntimeError("notifications down")
