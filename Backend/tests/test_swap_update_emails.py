@@ -103,6 +103,19 @@ def test_a_failing_approved_email_does_not_change_the_response_or_swap(world, ac
     activity_email_mock.assert_called_once()
 
 
+def test_a_failing_approval_notification_still_returns_success_and_emails(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+    world.notify_mock.side_effect = RuntimeError("notification write failed")
+
+    res = world.approve(request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "approved"
+    assert [e[1] for e in _emails(activity_email_mock)] == [
+        "Your request for Olive jacket was approved"
+    ]
+
+
 # ---- 2. request declined -------------------------------------------------------
 
 
@@ -156,6 +169,20 @@ def test_a_failing_declined_email_does_not_change_the_response_or_swap(world, ac
     assert res.status_code == 200
     assert world.swap_doc(request_id)["status"] == "rejected"
     assert world.balances["buyer"] == 10.0
+
+
+def test_a_failing_decline_notification_still_returns_success_and_emails(world, activity_email_mock):
+    request_id = _requested(world, activity_email_mock)
+    world.notify_mock.side_effect = RuntimeError("notification write failed")
+
+    res = _reject(world, request_id)
+
+    assert res.status_code == 200
+    assert world.swap_doc(request_id)["status"] == "rejected"
+    assert world.balances["buyer"] == 10.0
+    assert [e[1] for e in _emails(activity_email_mock)] == [
+        "Your request for Olive jacket was declined"
+    ]
 
 
 # ---- 3. Got it, credits released -------------------------------------------------

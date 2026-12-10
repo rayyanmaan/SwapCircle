@@ -372,21 +372,25 @@ async def approve_swap(
         credits=swap_request.get("credits_required", 1.0),
     )
 
-    # Create notification for the requester
-    owner = await get_user_by_id(item_owner_id)
-    owner_name = owner.get("username", "Someone") if owner else "Someone"
-    await notification_service.create_notification(
-        user_id=requester_id,
-        event_type="approved",
-        request_id=request_id,
-        item_id=item_id,
-        metadata={
-            "item_title": it.get("title", "Unknown Item"),
-            "other_user_id": item_owner_id,
-            "other_user_name": owner_name,
-            "status": "approved",
-        },
-    )
+    # The change is saved; a failed notification must not report an error
+    # (the buyer's email is already queued and still goes out).
+    try:
+        owner = await get_user_by_id(item_owner_id)
+        owner_name = owner.get("username", "Someone") if owner else "Someone"
+        await notification_service.create_notification(
+            user_id=requester_id,
+            event_type="approved",
+            request_id=request_id,
+            item_id=item_id,
+            metadata={
+                "item_title": it.get("title", "Unknown Item"),
+                "other_user_id": item_owner_id,
+                "other_user_name": owner_name,
+                "status": "approved",
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} approved but buyer notification failed: {exc}")
 
     return {
         "status": "approved",
@@ -480,22 +484,26 @@ async def reject_swap(
         it["status"] = "available"
         await storage_service.upsert_item(it)
 
-    # Create notification for the requester
-    requester_id = swap_request.get("requester_id")
-    owner = await get_user_by_id(item_owner_id)
-    owner_name = owner.get("username", "Someone") if owner else "Someone"
-    await notification_service.create_notification(
-        user_id=requester_id,
-        event_type="rejected",
-        request_id=request_id,
-        item_id=item_id,
-        metadata={
-            "item_title": it.get("title", "Unknown Item"),
-            "other_user_id": item_owner_id,
-            "other_user_name": owner_name,
-            "status": "rejected",
-        },
-    )
+    # The change is saved; a failed notification must not report an error
+    # (the buyer's email is already queued and still goes out).
+    try:
+        requester_id = swap_request.get("requester_id")
+        owner = await get_user_by_id(item_owner_id)
+        owner_name = owner.get("username", "Someone") if owner else "Someone"
+        await notification_service.create_notification(
+            user_id=requester_id,
+            event_type="rejected",
+            request_id=request_id,
+            item_id=item_id,
+            metadata={
+                "item_title": it.get("title", "Unknown Item"),
+                "other_user_id": item_owner_id,
+                "other_user_name": owner_name,
+                "status": "rejected",
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} rejected but buyer notification failed: {exc}")
 
     return {
         "status": "rejected",
