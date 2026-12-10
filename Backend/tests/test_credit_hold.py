@@ -1,6 +1,7 @@
 """Credit hold: the owner is paid only when the buyer confirms with Got it."""
 
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -209,13 +210,15 @@ def test_an_unconfirmed_payout_keeps_the_swap_completed_and_is_finished_once(wor
     assert res.status_code == 200
     assert world.swap_doc(request_id)["status"] == "completed"
     assert world.decline(request_id).status_code == 400
-    assert world.db["credit_followups"].docs[0]["reference_id"] == f"swap_payout:{request_id}"
+    assert world.swap_doc(request_id)["credit_due"]["reference_id"] == f"swap_payout:{request_id}"
 
     world.add_credits_mock.side_effect = world._add
-    assert asyncio.run(credit_followup_service.run_credit_followups()) == 1
+    assert asyncio.run(
+        credit_followup_service.run_credit_followups(datetime.now() + timedelta(minutes=3))
+    ) == 1
     assert world.payments_to("owner") == [("owner", 3.0, "swap_credit")]
     assert world.balances["owner"] == 13.0
-    assert world.db["credit_followups"].docs == []
+    assert "credit_due" not in world.swap_doc(request_id)
 
 
 def test_failed_notification_still_completes_once(world):

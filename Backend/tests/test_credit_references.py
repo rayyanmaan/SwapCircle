@@ -4,6 +4,7 @@ went through but reported an error (for example a lost reply) is treated as
 made, never undone or repeated."""
 
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -305,10 +306,16 @@ def _check_fails():
     )
 
 
+def _after_grace():
+    from services import credit_followup_service
+
+    return datetime.now() + credit_followup_service.GRACE + timedelta(seconds=1)
+
+
 def _finish_followups():
     from services import credit_followup_service
 
-    return asyncio.run(credit_followup_service.run_credit_followups())
+    return asyncio.run(credit_followup_service.run_credit_followups(_after_grace()))
 
 
 @pytest.mark.parametrize("refund_lands", [True, False])
@@ -378,7 +385,7 @@ def test_a_followup_that_fails_stays_for_the_next_run(world):
     world.refund_mock.side_effect = RuntimeError("still down")
     with patch("services.credit_service.add_credits", AsyncMock(side_effect=RuntimeError("still down"))):
         assert _finish_followups() == 0
-    assert len(world.db["credit_followups"].docs) == 1
+    assert world.swap_doc(request_id)["credit_due"]
 
     assert _finish_followups() == 1
     assert world.balances["buyer"] == 10.0
@@ -417,10 +424,10 @@ def test_the_scheduled_job_finishes_credit_followups(world):
         _reject(world, request_id)
     assert world.balances["buyer"] == 7.0
 
-    asyncio.run(scheduler.run_scheduled_jobs())
+    asyncio.run(scheduler.run_scheduled_jobs(_after_grace()))
 
     assert world.balances["buyer"] == 10.0
-    assert world.db["credit_followups"].docs == []
+    assert "credit_due" not in world.swap_doc(request_id)
 
 
 def test_followups_failing_never_stops_the_rest_of_the_job(monkeypatch):
@@ -434,3 +441,193 @@ def test_followups_failing_never_stops_the_rest_of_the_job(monkeypatch):
 
     asyncio.run(scheduler.run_scheduled_jobs())
     assert ran == ["reminders", "deadlines", "emails"]
+
+
+# ---- the owed change is saved before it's tried ------------------------------------
+
+
+def _subjects(mock):
+    return [call.args[1] for call in mock.call_args_list]
+
+
+def _queue_down(world):
+    """The follow-up collection can't be written either."""
+    return patch.object(
+        world.db["credit_followups"],
+        "find_one_and_update",
+        AsyncMock(side_effect=RuntimeError("queue unavailable")),
+    )
+
+
+def test_a_reject_refund_is_finished_even_if_nothing_after_the_status_change_works(world):
+    """Refund fails, the check fails and the follow-up collection is down:
+    the refund owed was saved with the status change, so the job finishes it."""
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails(), _queue_down(world):
+        assert _reject(world, request_id).status_code == 200
+
+    assert world.swap_doc(request_id)["credit_due"]["reference_id"] == f"swap_hold_refund:{request_id}"
+    assert world.approve(request_id).status_code == 400
+    _finish_followups()
+    assert world.balances["buyer"] == 10.0
+    assert len(world.refunds_to("buyer")) == 1
+
+
+def test_a_cancel_refund_is_finished_even_if_nothing_after_the_status_change_works(world):
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails(), _queue_down(world):
+        assert _cancel(world).status_code == 200
+
+    _finish_followups()
+    assert world.balances["buyer"] == 10.0
+    assert "credit_due" not in world.swap_doc(request_id)
+
+
+def test_a_change_made_by_the_route_leaves_nothing_owed(world):
+    first = world.request_swap()
+    assert _reject(world, first).status_code == 200
+    world.request_swap()
+    assert _cancel(world).status_code == 200
+
+    assert all("credit_due" not in d for d in world.db["swap_requests"].docs)
+    assert world.db["credit_followups"].docs == []
+    assert _finish_followups() == 0
+
+
+def test_a_refund_that_certainly_failed_reopens_with_nothing_owed(world):
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))):
+        assert _reject(world, request_id).status_code == 500
+
+    doc = world.swap_doc(request_id)
+    assert doc["status"] == "pending" and "credit_due" not in doc
+    assert _finish_followups() == 0
+    assert world.balances["buyer"] == 7.0  # still held for the open request
+
+
+def test_the_job_leaves_a_fresh_change_to_the_route(world):
+    """Within the grace period the route may still be making the change."""
+    from services import credit_followup_service
+
+    request_id = world.request_swap()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails():
+        _reject(world, request_id)
+
+    assert asyncio.run(credit_followup_service.run_credit_followups(datetime.now())) == 0
+    assert world.swap_doc(request_id)["credit_due"]
+
+
+def test_the_hold_is_not_taken_if_its_followup_cannot_be_saved(world):
+    deduct = AsyncMock(side_effect=world._deduct)
+    with patch("services.credit_service.deduct_credits", deduct), _queue_down(world):
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 500
+    deduct.assert_not_called()
+    assert world.balances["buyer"] == 10.0
+    assert world.item_doc()["status"] == "available"
+
+
+def test_a_hold_whose_request_failed_and_refund_failed_is_given_back_by_the_job(world):
+    with patch(
+        "services.swap_service.create_swap_request", AsyncMock(side_effect=RuntimeError("db down"))
+    ), patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))):
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 500
+    assert "returned" in res.json()["detail"]
+    assert world.balances["buyer"] == 7.0
+
+    _finish_followups()
+    assert world.balances["buyer"] == 10.0
+    assert world.db["credit_followups"].docs == []
+
+
+def test_a_hold_followup_left_behind_for_a_created_request_changes_nothing(world):
+    from services import credit_followup_service
+
+    with patch.object(credit_followup_service, "clear", AsyncMock()):
+        request_id = world.request_swap()
+    assert len(world.db["credit_followups"].docs) == 1
+
+    _finish_followups()
+    assert world.balances["buyer"] == 7.0
+    assert world.swap_doc(request_id)["status"] == "pending"
+    assert world.db["credit_followups"].docs == []
+
+
+# ---- emails wait for the credits ---------------------------------------------------
+
+
+def test_the_declined_email_waits_for_an_unconfirmed_refund(world, activity_email_mock):
+    request_id = world.request_swap()
+    activity_email_mock.reset_mock()
+    with patch("services.credit_service.refund_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails():
+        _reject(world, request_id)
+
+    assert not any("declined" in s for s in _subjects(activity_email_mock))
+
+    _finish_followups()
+    _finish_followups()
+    assert sum("declined" in s for s in _subjects(activity_email_mock)) == 1
+
+
+def test_the_credits_email_waits_for_an_unconfirmed_payout(world, activity_email_mock):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+    activity_email_mock.reset_mock()
+    with patch("services.credit_service.add_credits", AsyncMock(side_effect=RuntimeError("down"))), _check_fails():
+        assert world.confirm(request_id).status_code == 200
+
+    assert not any("You received" in s for s in _subjects(activity_email_mock))
+
+    _finish_followups()
+    _finish_followups()
+    assert sum("You received" in s for s in _subjects(activity_email_mock)) == 1
+    assert world.balances["owner"] == 13.0
+
+
+def test_a_refund_made_by_the_route_is_emailed_once(world, activity_email_mock):
+    request_id = world.request_swap()
+    activity_email_mock.reset_mock()
+    _reject(world, request_id)
+    _finish_followups()
+    assert sum("declined" in s for s in _subjects(activity_email_mock)) == 1
+
+
+# ---- top-ups ------------------------------------------------------------------------
+
+
+def test_a_paid_topup_whose_credits_failed_is_added_by_the_job(client, mock_token):
+    from services import credit_followup_service
+
+    db = FakeDB()
+    db["users"].docs.append({"_id": ObjectId(), "id": "user123", "credits": 10.0})  # mock_user
+    with patch("services.credit_followup_service.get_db", return_value=db):
+        with patch(
+            "services.credit_service.add_credits", new_callable=AsyncMock, side_effect=RuntimeError("down")
+        ), patch(
+            "services.credit_service.credit_reference_applied", new_callable=AsyncMock, return_value=False
+        ):
+            res = _topup(client, mock_token)
+        assert res.status_code == 500
+        assert "payment went through" in res.json()["detail"]
+        assert len(db["credit_followups"].docs) == 1
+
+        with patch.object(credit_service, "_get_db_optional", return_value=db), patch.object(
+            credit_service, "get_db", return_value=db
+        ):
+            asyncio.run(credit_followup_service.run_credit_followups(_after_grace()))
+            asyncio.run(credit_followup_service.run_credit_followups(_after_grace()))
+
+    assert db["users"].docs[0]["credits"] == 15.0
+    assert db["credit_followups"].docs == []
+
+
+def test_a_topup_that_worked_leaves_no_followup(client, mock_token):
+    db = FakeDB()
+    with patch("services.credit_followup_service.get_db", return_value=db), patch(
+        "services.credit_service.add_credits", new_callable=AsyncMock, return_value=15.0
+    ):
+        assert _topup(client, mock_token).status_code == 200
+    assert db["credit_followups"].docs == []
