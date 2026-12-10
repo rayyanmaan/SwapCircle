@@ -110,6 +110,14 @@ class FakeCollection:
             _set_path(doc, key, (_get_path(doc, key) or 0) + value)
         for key, value in update.get("$push", {}).items():
             _set_path(doc, key, list(_get_path(doc, key) or []) + [value])
+        for key, cond in update.get("$pull", {}).items():
+            current = _get_path(doc, key)
+            if isinstance(current, list):
+                if isinstance(cond, dict):
+                    keep = [v for v in current if not (isinstance(v, dict) and matches(v, cond))]
+                else:
+                    keep = [v for v in current if v != cond]
+                _set_path(doc, key, keep)
         for key in update.get("$unset", {}):
             parts = key.split(".")
             parent = _get_path(doc, ".".join(parts[:-1])) if len(parts) > 1 else doc

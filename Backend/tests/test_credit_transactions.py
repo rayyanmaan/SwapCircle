@@ -1,14 +1,18 @@
 """Credit changes run in one MongoDB transaction where the server supports
 it. Only a server without transactions (standalone, local development) falls
-back to separate writes, and no other failure ever repeats the change."""
+back to separate writes, and no other failure ever repeats the change. Either
+way the balance only changes with one atomic write, and every change ends up
+in the ledger exactly once."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-from pymongo.errors import OperationFailure
+from bson import ObjectId
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from services import credit_service
+from tests.fake_mongo import FakeDB
 
 STANDALONE = OperationFailure(
     "Transaction numbers are only allowed on a replica set member or mongos", code=20
@@ -97,74 +101,199 @@ def test_any_other_failure_is_raised_and_never_repeated_without_a_transaction(er
 
 # ---- add_credits and deduct_credits ----------------------------------------------
 
-
-@pytest.fixture
-def ledger():
-    """A user with 10 credits; records each ledger write and balance write."""
-    state = {"credits": 10.0, "ledger": [], "balances": [], "sessions": []}
-
-    async def get_user(user_id, session=None):
-        state["sessions"].append(session)
-        return {"id": user_id, "credits": state["credits"]}
-
-    async def record(**kwargs):
-        state["ledger"].append((kwargs["amount"], kwargs["transaction_type"], kwargs["session"]))
-
-    async def update(user_id, updates, session=None):
-        state["credits"] = updates["credits"]
-        state["balances"].append((updates["credits"], session))
-        return {"id": user_id, **updates}
-
-    with patch("services.user_service.get_user_by_id", side_effect=get_user), patch(
-        "services.user_service.update_user", side_effect=update
-    ), patch.object(credit_service, "_record_transaction", side_effect=record):
-        yield state
+USER_ID = str(ObjectId())
 
 
-def _db_with(client):
-    db = MagicMock()
-    db.client = client
+def _world(behaviour=None, credits=10.0):
+    db = FakeDB()
+    db.client = FakeClient(behaviour)
+    db["users"].docs.append({"_id": ObjectId(USER_ID), "credits": credits})
     return db
 
 
+def _run(db, coro_fn):
+    async def go():
+        with patch.object(credit_service, "_get_db_optional", return_value=db):
+            return await coro_fn()
+
+    return asyncio.run(go())
+
+
+def _user(db):
+    return db["users"].docs[0]
+
+
+def _ledger(db):
+    return db["transactions"].docs
+
+
+def _ledger_total(db):
+    sign = {"swap_credit": 1, "credit_add": 1, "swap_debit": -1, "credit_deduct": -1}
+    return sum(sign[e["type"]] * e["amount"] for e in _ledger(db))
+
+
 @pytest.mark.parametrize("behaviour", [None, STANDALONE])
-def test_add_credits_writes_the_ledger_and_balance_once(ledger, behaviour):
-    client = FakeClient(behaviour)
-    with patch.object(credit_service, "_get_db_optional", return_value=_db_with(client)):
-        new_balance = asyncio.run(credit_service.add_credits("u1", 3.0, "swap_credit"))
+def test_add_credits_changes_the_balance_and_ledger_once(behaviour):
+    db = _world(behaviour)
+    new_balance = _run(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit"))
 
     assert new_balance == 13.0
-    assert len(ledger["ledger"]) == 1 and len(ledger["balances"]) == 1
-    expected_session = client.session if behaviour is None else None
-    assert ledger["ledger"][0][2] is expected_session
-    assert ledger["balances"][0][1] is expected_session
+    assert _user(db)["credits"] == 13.0
+    assert len(_ledger(db)) == 1 and _ledger(db)[0]["operation_id"]
+    assert not _user(db).get("pending_ledger")
 
 
 @pytest.mark.parametrize("behaviour", [None, STANDALONE])
-def test_deduct_credits_writes_the_ledger_and_balance_once(ledger, behaviour):
-    client = FakeClient(behaviour)
-    with patch.object(credit_service, "_get_db_optional", return_value=_db_with(client)):
-        new_balance = asyncio.run(credit_service.deduct_credits("u1", 4.0, "swap_debit"))
+def test_deduct_credits_changes_the_balance_and_ledger_once(behaviour):
+    db = _world(behaviour)
+    new_balance = _run(db, lambda: credit_service.deduct_credits(USER_ID, 4.0, "swap_debit"))
 
     assert new_balance == 6.0
-    assert len(ledger["ledger"]) == 1 and len(ledger["balances"]) == 1
+    assert _user(db)["credits"] == 6.0
+    assert len(_ledger(db)) == 1
+    assert not _user(db).get("pending_ledger")
 
 
-def test_not_enough_credits_is_refused_without_a_second_attempt(ledger):
-    client = FakeClient()
-    with patch.object(credit_service, "_get_db_optional", return_value=_db_with(client)):
-        with pytest.raises(ValueError, match="Insufficient credits"):
-            asyncio.run(credit_service.deduct_credits("u1", 50.0, "swap_debit"))
+@pytest.mark.parametrize("behaviour", [None, STANDALONE])
+def test_not_enough_credits_is_refused_and_nothing_changes(behaviour):
+    db = _world(behaviour)
+    with pytest.raises(ValueError, match="Insufficient credits"):
+        _run(db, lambda: credit_service.deduct_credits(USER_ID, 50.0, "swap_debit"))
 
-    assert ledger["ledger"] == [] and ledger["balances"] == []
-    assert ledger["sessions"] == [client.session]  # read once, inside the transaction
+    assert _user(db)["credits"] == 10.0
+    assert _ledger(db) == [] and not _user(db).get("pending_ledger")
 
 
-def test_a_failed_transaction_is_not_retried_as_separate_writes(ledger):
-    client = FakeClient(OperationFailure("WriteConflict", code=112))
-    with patch.object(credit_service, "_get_db_optional", return_value=_db_with(client)):
-        with pytest.raises(OperationFailure):
-            asyncio.run(credit_service.add_credits("u1", 3.0, "swap_credit"))
+@pytest.mark.parametrize("behaviour", [None, STANDALONE])
+def test_an_unknown_user_is_refused(behaviour):
+    db = _world(behaviour)
+    with pytest.raises(ValueError, match="not found"):
+        _run(db, lambda: credit_service.add_credits(str(ObjectId()), 3.0, "swap_credit"))
+    assert _ledger(db) == []
 
-    assert ledger["ledger"] == [] and ledger["balances"] == []
-    assert ledger["credits"] == 10.0
+
+def test_a_failed_transaction_is_not_retried_as_separate_writes():
+    db = _world(OperationFailure("WriteConflict", code=112))
+    with pytest.raises(OperationFailure):
+        _run(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit"))
+
+    assert _user(db)["credits"] == 10.0
+    assert _ledger(db) == []
+
+
+def test_standalone_ledger_failure_keeps_the_change_and_the_next_call_writes_it():
+    """The balance write went through, so the call succeeds (nothing retries
+    it into a second change) and the entry is written later, once."""
+    db = _world(STANDALONE)
+    real_insert = db["transactions"].insert_one
+    failures = {"left": 1}
+
+    async def flaky_insert(doc, *args, **kwargs):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise RuntimeError("ledger write failed")
+        return await real_insert(doc, *args, **kwargs)
+
+    db["transactions"].insert_one = flaky_insert
+
+    assert _run(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit")) == 13.0
+    assert _ledger(db) == []
+    assert len(_user(db)["pending_ledger"]) == 1
+    # Balance = opening + ledger + pending.
+    assert _user(db)["credits"] == 10.0 + 3.0
+
+    assert _run(db, lambda: credit_service.add_credits(USER_ID, 2.0, "swap_credit")) == 15.0
+    assert len(_ledger(db)) == 2
+    assert _user(db)["credits"] == 10.0 + _ledger_total(db)
+    assert not _user(db)["pending_ledger"]
+
+
+def test_a_pending_entry_already_in_the_ledger_is_not_written_twice():
+    """The ledger write succeeded but removing it from pending did not: the
+    next flush finds it in the ledger and only clears pending."""
+    db = _world(STANDALONE)
+    real_update = db["users"].update_one
+    failures = {"left": 1}
+
+    async def flaky_update(query, update, *args, **kwargs):
+        if "$pull" in update and failures["left"]:
+            failures["left"] -= 1
+            raise RuntimeError("pull failed")
+        return await real_update(query, update, *args, **kwargs)
+
+    db["users"].update_one = flaky_update
+
+    _run(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit"))
+    assert len(_ledger(db)) == 1 and len(_user(db)["pending_ledger"]) == 1
+
+    assert _run(db, lambda: credit_service.flush_pending_ledger(db, USER_ID)) == 1
+    assert _run(db, lambda: credit_service.flush_pending_ledger(db, USER_ID)) == 0
+    assert len(_ledger(db)) == 1
+    assert _user(db)["credits"] == 10.0 + _ledger_total(db)
+
+
+def _interleave(db):
+    """Yield to other tasks before every database call, so concurrent credit
+    changes overlap the way they can against a real server."""
+    for name in ("users", "transactions"):
+        col = db[name]
+        for method in ("find_one", "find_one_and_update", "update_one", "insert_one"):
+            real = getattr(col, method)
+
+            async def wrapped(*args, _real=real, **kwargs):
+                await asyncio.sleep(0)
+                return await _real(*args, **kwargs)
+
+            setattr(col, method, wrapped)
+
+
+@pytest.mark.parametrize("behaviour", [None, STANDALONE])
+def test_concurrent_adds_lose_no_balance_update(behaviour):
+    db = _world(behaviour)
+    _interleave(db)
+
+    async def many():
+        return await asyncio.gather(
+            *[credit_service.add_credits(USER_ID, 1.0, "swap_credit") for _ in range(20)]
+        )
+
+    _run(db, many)
+    assert _user(db)["credits"] == 30.0
+    assert len(_ledger(db)) == 20
+    assert _user(db)["credits"] == 10.0 + _ledger_total(db)
+
+
+@pytest.mark.parametrize("behaviour", [None, STANDALONE])
+def test_concurrent_deducts_never_overdraw(behaviour):
+    db = _world(behaviour)
+    _interleave(db)
+
+    async def many():
+        return await asyncio.gather(
+            *[credit_service.deduct_credits(USER_ID, 3.0, "swap_debit") for _ in range(5)],
+            return_exceptions=True,
+        )
+
+    results = _run(db, many)
+    refused = [r for r in results if isinstance(r, ValueError)]
+    assert len(refused) == 2
+    assert _user(db)["credits"] == 1.0
+    assert len(_ledger(db)) == 3
+    assert _user(db)["credits"] == 10.0 + _ledger_total(db)
+
+
+def test_an_entry_written_at_the_same_moment_by_another_call_is_not_an_error():
+    """Two calls can settle the same pending entry at once; the unique index
+    turns the second insert away and that counts as already written."""
+    db = _world(STANDALONE)
+    real_insert = db["transactions"].insert_one
+
+    async def racing_insert(doc, *args, **kwargs):
+        await real_insert(dict(doc))  # the other call got there first
+        raise DuplicateKeyError("E11000 duplicate key error")
+
+    db["transactions"].insert_one = racing_insert
+
+    assert _run(db, lambda: credit_service.add_credits(USER_ID, 3.0, "swap_credit")) == 13.0
+    assert len(_ledger(db)) == 1
+    assert not _user(db)["pending_ledger"]
