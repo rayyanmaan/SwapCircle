@@ -571,3 +571,57 @@ def test_deadline_emails_failing_never_stops_the_rest_of_the_job(world, activity
 
     asyncio.run(scheduler.run_scheduled_jobs(NOW))
     assert world.swap_doc(request_id)["status"] == "expired"
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), KeyboardInterrupt()])
+def test_a_run_stopped_mid_send_is_finished_by_a_later_run(world, activity_email_mock, error):
+    """The run stops after claiming the buyer's email, before it is sent. The
+    claim must not count as a delivery: the next run (15 minutes later) emails
+    the buyer, and the owner, and only then marks the swap done."""
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+    activity_email_mock.side_effect = error
+
+    with pytest.raises(type(error)):
+        asyncio.run(run_deadline_emails(NOW))
+    swap = world.swap_doc(request_id)
+    assert "sent_at" not in swap["deadline_emails"]["buyer"]
+    assert "deadline_email_sent_at" not in swap
+
+    activity_email_mock.side_effect = None
+    activity_email_mock.reset_mock()
+    later = NOW + timedelta(minutes=15)
+    assert asyncio.run(run_deadline_emails(later)) == [request_id]
+    assert sorted(e[0] for e in _deadline_emails(activity_email_mock)) == [
+        "buyer@example.com",
+        "owner@example.com",
+    ]
+    asyncio.run(run_deadline_emails(later + timedelta(minutes=15)))
+    assert len(_deadline_emails(activity_email_mock)) == 2
+
+
+def test_a_fresh_claim_from_another_run_is_left_alone(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+    # Another run claimed the buyer's email a minute ago and is still sending.
+    world.swap_doc(request_id)["deadline_emails"] = {
+        "buyer": {"claimed_at": to_iso(NOW - timedelta(minutes=1))}
+    }
+
+    assert asyncio.run(run_deadline_emails(NOW)) == []
+    assert [e[0] for e in _deadline_emails(activity_email_mock)] == ["owner@example.com"]
+    assert "deadline_email_sent_at" not in world.swap_doc(request_id)
+
+
+def test_a_stale_claim_is_taken_over(world, activity_email_mock):
+    request_id = _approved(world, activity_email_mock)
+    _deadline_in(world, request_id, timedelta(hours=20), NOW)
+    world.swap_doc(request_id)["deadline_emails"] = {
+        "buyer": {"claimed_at": to_iso(NOW - timedelta(minutes=11))}
+    }
+
+    assert asyncio.run(run_deadline_emails(NOW)) == [request_id]
+    assert sorted(e[0] for e in _deadline_emails(activity_email_mock)) == [
+        "buyer@example.com",
+        "owner@example.com",
+    ]

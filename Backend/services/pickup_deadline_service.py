@@ -41,6 +41,11 @@ LATEST_PICKUP_AFTER_APPROVAL = timedelta(days=7)
 # The deadline email goes out once pickup_by is less than this far away.
 DEADLINE_EMAIL_WINDOW = timedelta(hours=24)
 
+# How long a claim on one person's deadline email holds before another run
+# may take it over (covers a run that stopped between claiming and sending).
+# Shorter than the job's 15 minutes, so the next run retries it.
+DEADLINE_EMAIL_CLAIM_TTL = timedelta(minutes=10)
+
 # How long a refund claim on an expired swap holds before another run may
 # take it over (covers a run that stopped part way through a refund).
 EXPIRY_REFUND_CLAIM_SECONDS = 120
@@ -357,11 +362,14 @@ async def _send_deadline_emails_for(swap: Dict[str, Any], now: datetime) -> bool
     """Email the buyer and the owner of one swap, each once. Returns True when
     both have been emailed (now or on an earlier run).
 
-    Each person's email is claimed with a guarded write that also checks the
-    swap is still approved, still has no accepted pickup and still has the
-    deadline that was read, so an email never goes out for a swap that just
-    got a pickup or changed. A failed send gives the claim back, so the next
-    run retries only that person.
+    Each person has a claim (`deadline_emails.<role>.claimed_at`) and a
+    delivery marker (`deadline_emails.<role>.sent_at`), set only after the
+    email went out. The claim is a guarded write that also checks the swap is
+    still approved, still has no accepted pickup and still has the deadline
+    that was read, so an email never goes out for a swap that just got a
+    pickup or a new deadline. A failed send gives the claim back; a run that
+    stopped after claiming leaves a claim that the next run takes over once it
+    is stale. deadline_email_sent_at is set only when both were delivered.
     """
     request_id = swap["id"]
     item_id = swap.get("item_id")
@@ -379,10 +387,22 @@ async def _send_deadline_emails_for(swap: Dict[str, Any], now: datetime) -> bool
     if owner_id:
         recipients.append(("owner", owner_id, True))
 
+    claim_iso = to_iso(now)
+    stale_iso = to_iso(now - DEADLINE_EMAIL_CLAIM_TTL)
     for role, user_id, is_owner in recipients:
-        field = f"deadline_emails.{role}"
+        claimed_field = f"deadline_emails.{role}.claimed_at"
+        sent_field = f"deadline_emails.{role}.sent_at"
         claimed = await swap_service.update_swap_request_where(
-            request_id, {**plan, field: {"$exists": False}}, {field: to_iso(now)}
+            request_id,
+            {
+                **plan,
+                sent_field: {"$exists": False},
+                "$or": [
+                    {claimed_field: {"$exists": False}},
+                    {claimed_field: {"$lt": stale_iso}},
+                ],
+            },
+            {claimed_field: claim_iso},
         )
         if not claimed:
             continue
@@ -393,14 +413,21 @@ async def _send_deadline_emails_for(swap: Dict[str, Any], now: datetime) -> bool
             is_owner=is_owner,
             credits=swap.get("credits_required", 1.0),
         )
-        if not sent:
+        if sent:
             await swap_service.update_swap_request_where(
-                request_id, {field: to_iso(now)}, unset_fields=[field]
+                request_id, {claimed_field: claim_iso}, {sent_field: to_iso(now)}, [claimed_field]
+            )
+        else:
+            await swap_service.update_swap_request_where(
+                request_id, {claimed_field: claim_iso}, unset_fields=[claimed_field]
             )
 
     done = await swap_service.update_swap_request_where(
         request_id,
-        {**plan, **{f"deadline_emails.{role}": {"$exists": True} for role, _, _ in recipients}},
+        {
+            **plan,
+            **{f"deadline_emails.{role}.sent_at": {"$exists": True} for role, _, _ in recipients},
+        },
         {"deadline_email_sent_at": to_iso(now)},
     )
     return done is not None
