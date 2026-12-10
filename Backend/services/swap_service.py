@@ -16,6 +16,9 @@ async def ensure_swap_indexes() -> None:
         col = get_db()["swap_requests"]
         # The pickup deadline check finds approved swaps by their deadline.
         await col.create_index([("status", 1), ("pickup_by", 1)])
+        # A profile counts and lists completed swaps on both sides.
+        await col.create_index([("status", 1), ("requester_id", 1)])
+        await col.create_index([("status", 1), ("owner_id", 1)])
     except Exception as exc:
         print(f"[swap_service] ensure_swap_indexes failed (non-fatal): {exc}")
 
@@ -36,6 +39,40 @@ def _convert_id(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         doc["id"] = str(doc["_id"])
         del doc["_id"]
     return doc
+
+
+def _completed_by(user_id: str) -> Dict[str, Any]:
+    """Completed swaps where this person was the buyer or the owner. The owner
+    side reads `owner_id` on the request (stored since creation, and added to
+    older requests by scripts/backfill_swap_owner_id.py)."""
+    return {"status": "completed", "$or": [{"requester_id": user_id}, {"owner_id": user_id}]}
+
+
+def _completed_order(swap: Dict[str, Any]) -> tuple:
+    """Newest completed first. completed_at is an ISO string on new swaps but
+    may be a datetime, or missing, on older ones."""
+    when = swap.get("completed_at") or swap.get("updated_at") or swap.get("created_at")
+    if isinstance(when, datetime):
+        when = when.isoformat()
+    return (str(when or ""), str(swap.get("_id") or swap.get("id") or ""))
+
+
+async def count_completed_swaps(user_id: str) -> int:
+    """How many swaps this person has completed, as owner or buyer."""
+    db = _get_db_optional()
+    if db is None or not user_id:
+        return 0
+    return await db["swap_requests"].count_documents(_completed_by(user_id))
+
+
+async def get_completed_swaps(user_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+    """This person's most recent completed swaps, newest first."""
+    db = _get_db_optional()
+    if db is None or not user_id:
+        return []
+    swaps = await db["swap_requests"].find(_completed_by(user_id)).to_list(length=None)
+    swaps.sort(key=_completed_order, reverse=True)
+    return [_convert_id(s) for s in swaps[:limit]]
 
 
 def _id_filter(request_id: str) -> Dict[str, Any]:
