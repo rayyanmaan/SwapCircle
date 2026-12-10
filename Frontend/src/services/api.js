@@ -483,6 +483,11 @@ export const userAPI = {
     return apiRequest(`/users/username/${username}`);
   },
 
+  /** A person's most recent completed swaps, newest first. */
+  async getUserSwapHistory(userId, limit = 10) {
+    return apiRequest(`/users/${userId}/swap-history?limit=${limit}`, { method: 'GET' });
+  },
+
   /**
    * Update user profile
    */

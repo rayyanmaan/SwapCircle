@@ -94,8 +94,13 @@ const ratingAPI = {
   getRatingStats: jest.fn(async () => ({ average_rating: 0, total_ratings: 0 })),
 }
 
+const userAPI = {
+  getUserSwapHistory: jest.fn(async () => []),
+}
+
 module.exports = {
   authAPI,
+  userAPI,
   itemAPI,
   itemsAPI,
   conversationsAPI,
