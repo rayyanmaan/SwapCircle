@@ -1068,20 +1068,24 @@ export const notificationsAPI = {
 };
 
 /**
- * Ratings API
+ * Ratings API: reviews left after a completed swap.
  */
 export const ratingAPI = {
-  async giveRating(ratedUserId, stars) {
-    return apiRequest(`/ratings/${ratedUserId}`, {
-      method: 'POST',
-      body: { stars },
-    });
+  /** Review the other person on a completed swap. 409 if already reviewed. */
+  async createReview({ swapRequestId, stars, text }) {
+    const body = { swap_request_id: swapRequestId, stars };
+    if (text && text.trim()) body.text = text.trim();
+    return apiRequest('/ratings', { method: 'POST', body });
   },
 
-  async getMyRating(ratedUserId) {
-    return apiRequest(`/ratings/${ratedUserId}`, {
-      method: 'GET',
-    });
+  /** A person's most recent reviews, newest first. */
+  async getUserReviews(userId, limit = 10) {
+    return apiRequest(`/users/${userId}/reviews?limit=${limit}`, { method: 'GET' });
+  },
+
+  /** { reviewed, review } for one of my swaps. */
+  async getMyReview(requestId) {
+    return apiRequest(`/swaps/requests/${requestId}/my-review`, { method: 'GET' });
   },
 
   async getRatingStats(ratedUserId) {
