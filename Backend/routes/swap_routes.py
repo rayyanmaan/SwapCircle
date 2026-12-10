@@ -71,9 +71,16 @@ def _payout_reference(request_id: str) -> str:
     return f"swap_payout:{request_id}"
 
 
-async def _payout_was_made(owner_id: str, reference_id: str) -> bool:
+def _hold_reference(request_id: str) -> str:
+    """Ties the buyer's hold to the request, so it can only be taken once."""
+    return f"swap_hold:{request_id}"
+
+
+async def _credit_was_applied(user_id: str, reference_id: str) -> bool:
+    """Whether a credit change tied to this reference went through. False when
+    it can't be checked, so the caller undoes its own steps as before."""
     try:
-        return await credit_service.credit_reference_applied(owner_id, reference_id)
+        return await credit_service.credit_reference_applied(user_id, reference_id)
     except Exception:
         return False
 
@@ -223,13 +230,16 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
         )
     it = reserved_item
 
-    # Hold credits immediately so balance reflects the request
+    # Hold credits immediately so balance reflects the request. Tied to this
+    # request, so the buyer is only ever charged once for it.
+    hold_reference = _hold_reference(new_request_id)
     try:
         await credit_service.deduct_credits(
             user_id=user_id,
             amount=credits_required,
             transaction_type=TRANSACTION_TYPE_SWAP_DEBIT,
             description=f"Credits held for swap request of item: {it.get('title')}",
+            reference_id=hold_reference,
         )
     except ValueError as exc:
         # Release reservation and surface the error
@@ -237,11 +247,15 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
         await storage_service.upsert_item(it)
         raise HTTPException(status_code=402, detail=str(exc))
     except Exception as exc:
-        it["status"] = "available"
-        await storage_service.upsert_item(it)
-        raise HTTPException(
-            status_code=500, detail="Failed to hold credits for request"
-        ) from exc
+        if not await _credit_was_applied(user_id, hold_reference):
+            it["status"] = "available"
+            await storage_service.upsert_item(it)
+            raise HTTPException(
+                status_code=500, detail="Failed to hold credits for request"
+            ) from exc
+        # The credits were taken even though the call reported an error (for
+        # example a lost reply), so the request goes ahead.
+        print(f"WARNING: hold for request {new_request_id} reported an error after it was made: {exc}")
 
     # Create swap request; if anything fails, refund the held credits
     try:
@@ -704,7 +718,7 @@ async def confirm_swap(
             reference_id=payout_reference,
         )
     except Exception as exc:
-        if not await _payout_was_made(owner_id, payout_reference):
+        if not await _credit_was_applied(owner_id, payout_reference):
             # Payment failed: undo the item and the request so nothing is half done.
             if it:
                 await storage_service.upsert_item({**it, "status": "pending"})

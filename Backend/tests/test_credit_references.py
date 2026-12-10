@@ -1,0 +1,242 @@
+"""Credit changes tied to a reference happen at most once: the buyer's hold
+on a request, a paid top-up and the monthly membership bonus. A change that
+went through but reported an error (for example a lost reply) is treated as
+made, never undone or repeated."""
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from bson import ObjectId
+
+from config_defaults.credit_config import TIER_CURATOR
+from routes import membership_routes
+from services import credit_service
+from tests.fake_mongo import FakeDB
+from tests.swap_world import SwapWorld
+from tests.test_credit_transactions import STANDALONE, FakeClient, _interleave
+
+VALID_CARD = {
+    "cardNumber": "4242424242424242",
+    "expiryDate": "12/30",
+    "cvv": "123",
+    "cardholderName": "Test User",
+}
+
+
+# ---- the service: deductions with a reference --------------------------------
+
+
+def _db(behaviour=STANDALONE, credits=10.0):
+    db = FakeDB()
+    db.client = FakeClient(behaviour)
+    user_id = ObjectId()
+    db["users"].docs.append({"_id": user_id, "credits": credits})
+    return db, str(user_id)
+
+
+def _run(db, coro_fn):
+    async def go():
+        with patch.object(credit_service, "_get_db_optional", return_value=db), patch.object(
+            credit_service, "get_db", return_value=db
+        ):
+            return await coro_fn()
+
+    return asyncio.run(go())
+
+
+def _credits(db):
+    return db["users"].docs[0]["credits"]
+
+
+def _hold(user_id, ref="swap_hold:r1", amount=3.0):
+    return credit_service.deduct_credits(user_id, amount, "swap_debit", reference_id=ref)
+
+
+@pytest.mark.parametrize("behaviour", [None, STANDALONE])
+def test_a_referenced_deduction_is_taken_once(behaviour):
+    db, user_id = _db(behaviour)
+
+    assert _run(db, lambda: _hold(user_id)) == 7.0
+    assert _run(db, lambda: _hold(user_id)) == 7.0
+
+    assert _credits(db) == 7.0
+    assert len(db["transactions"].docs) == 1
+    assert db["transactions"].docs[0]["reference_id"] == "swap_hold:r1"
+
+
+@pytest.mark.parametrize("behaviour", [None, STANDALONE])
+def test_concurrent_deductions_with_one_reference_take_it_once(behaviour):
+    db, user_id = _db(behaviour)
+    _interleave(db)
+
+    async def many():
+        await asyncio.gather(*[_hold(user_id) for _ in range(5)])
+
+    _run(db, many)
+    assert _credits(db) == 7.0
+    assert len(db["transactions"].docs) == 1
+
+
+def test_a_deduction_whose_reply_was_lost_is_not_taken_again():
+    db, user_id = _db()
+    real_write = db["users"].find_one_and_update
+    lost = {"left": 1}
+
+    async def write_then_lose_reply(*args, **kwargs):
+        result = await real_write(*args, **kwargs)
+        if lost["left"]:
+            lost["left"] -= 1
+            raise RuntimeError("write result lost")
+        return result
+
+    db["users"].find_one_and_update = write_then_lose_reply
+    with pytest.raises(RuntimeError):
+        _run(db, lambda: _hold(user_id))
+    assert _run(db, lambda: credit_service.credit_reference_applied(user_id, "swap_hold:r1"))
+
+    assert _run(db, lambda: _hold(user_id)) == 7.0
+    assert _credits(db) == 7.0
+    assert len(db["transactions"].docs) == 1
+
+
+def test_a_refused_deduction_does_not_use_up_its_reference():
+    db, user_id = _db(credits=2.0)
+
+    with pytest.raises(ValueError, match="Insufficient credits"):
+        _run(db, lambda: _hold(user_id))
+
+    assert not _run(db, lambda: credit_service.credit_reference_applied(user_id, "swap_hold:r1"))
+    assert _credits(db) == 2.0 and db["transactions"].docs == []
+
+
+def test_an_older_change_with_its_ledger_entry_missing_gets_one_entry():
+    """A reference applied by an older version whose ledger write failed: a
+    repeat writes the missing entry once, without changing the balance."""
+    db, user_id = _db()
+    db["users"].docs[0]["applied_credit_refs"] = ["pickup_expired_refund:r1"]
+
+    for _ in range(2):
+        _run(
+            db,
+            lambda: credit_service.refund_credits(
+                user_id=user_id, amount=3.0, reference_id="pickup_expired_refund:r1"
+            ),
+        )
+
+    assert _credits(db) == 10.0
+    assert len(db["transactions"].docs) == 1
+
+
+# ---- the request hold ----------------------------------------------------------
+
+
+@pytest.fixture
+def world():
+    with SwapWorld(item_credits=3.0) as w:
+        yield w
+
+
+def _requests(world):
+    return world.db["swap_requests"].docs
+
+
+def test_the_hold_is_tied_to_the_request(world):
+    deduct = AsyncMock(side_effect=world._deduct)
+    with patch("services.credit_service.deduct_credits", deduct):
+        request_id = world.request_swap()
+
+    assert deduct.call_args.kwargs["reference_id"] == f"swap_hold:{request_id}"
+
+
+def test_a_hold_made_but_reported_as_an_error_still_creates_the_request(world):
+    async def take_then_lose_reply(**kwargs):
+        await world._deduct(**kwargs)
+        raise RuntimeError("reply lost")
+
+    with patch("services.credit_service.deduct_credits", AsyncMock(side_effect=take_then_lose_reply)):
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 200
+    assert world.balances["buyer"] == 7.0
+    assert len(_requests(world)) == 1
+    assert world.item_doc()["status"] == "pending"
+
+
+def test_a_hold_that_failed_releases_the_item_and_charges_nothing(world):
+    with patch(
+        "services.credit_service.deduct_credits", AsyncMock(side_effect=RuntimeError("db down"))
+    ):
+        res = world.call("POST", f"/swaps/items/{world.item_id}/request", "buyer")
+
+    assert res.status_code == 500
+    assert world.balances["buyer"] == 10.0
+    assert _requests(world) == []
+    assert world.item_doc()["status"] == "available"
+
+
+# ---- top-ups ---------------------------------------------------------------------
+
+
+def _topup(client, mock_token):
+    return client.post(
+        "/credits/topup",
+        json={"pack_id": "small", "cardData": VALID_CARD},
+        headers={"Authorization": f"Bearer {mock_token}"},
+    )
+
+
+def test_a_topup_is_tied_to_its_payment(client, mock_token):
+    with patch("services.credit_service.add_credits", new_callable=AsyncMock, return_value=15.0) as add:
+        res = _topup(client, mock_token)
+
+    assert res.status_code == 200
+    assert add.call_args.kwargs["reference_id"] == f"topup:{res.json()['transaction_id']}"
+
+
+def test_a_paid_topup_reported_as_an_error_still_succeeds(client, mock_token):
+    """The card was charged and the credits were added; the user is told it
+    worked rather than invited to pay again."""
+    with patch(
+        "services.credit_service.add_credits", new_callable=AsyncMock, side_effect=RuntimeError("reply lost")
+    ), patch(
+        "services.credit_service.credit_reference_applied", new_callable=AsyncMock, return_value=True
+    ), patch("services.credit_service.get_user_balance", new_callable=AsyncMock, return_value=15.0):
+        res = _topup(client, mock_token)
+
+    assert res.status_code == 200
+    assert res.json()["new_balance"] == 15.0
+
+
+def test_a_topup_whose_credits_were_not_added_is_an_error(client, mock_token):
+    with patch(
+        "services.credit_service.add_credits", new_callable=AsyncMock, side_effect=RuntimeError("db down")
+    ), patch(
+        "services.credit_service.credit_reference_applied", new_callable=AsyncMock, return_value=False
+    ):
+        res = _topup(client, mock_token)
+
+    assert res.status_code == 500
+
+
+# ---- the monthly membership bonus -------------------------------------------------
+
+
+def test_the_monthly_bonus_is_paid_once_when_two_requests_arrive_together():
+    db, user_id = _db()
+    _interleave(db)
+    user = {"id": user_id, "membership_tier": TIER_CURATOR, "credits": 10.0}
+
+    async def both():
+        with patch.object(membership_routes, "update_user", AsyncMock()), patch.object(
+            membership_routes, "get_user_by_id", AsyncMock(return_value=None)
+        ):
+            await asyncio.gather(
+                membership_routes._grant_monthly_bonus_if_due(dict(user)),
+                membership_routes._grant_monthly_bonus_if_due(dict(user)),
+            )
+
+    _run(db, both)
+    assert _credits(db) == 13.0
+    assert len(db["transactions"].docs) == 1
+    assert db["transactions"].docs[0]["reference_id"].startswith("membership_bonus:")

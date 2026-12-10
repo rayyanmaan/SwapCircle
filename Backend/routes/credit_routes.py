@@ -97,6 +97,13 @@ async def list_credit_packs():
     return {"packs": list(CREDIT_PACKS.values())}
 
 
+async def _credit_was_applied(user_id: str, reference_id: str) -> bool:
+    try:
+        return await credit_service.credit_reference_applied(user_id, reference_id)
+    except Exception:
+        return False
+
+
 @router.post("/topup")
 async def topup_credits(
     payload: TopupRequest,
@@ -126,16 +133,29 @@ async def topup_credits(
     if not payment_result["success"]:
         raise HTTPException(status_code=400, detail=payment_result["error"])
 
+    # Tied to this payment, so a paid top-up adds its credits exactly once.
+    payment_id = payment_result.get("transaction_id")
+    reference_id = f"topup:{payment_id}" if payment_id else None
     try:
-        new_balance = await credit_service.add_credits(
-            user_id=user_id,
-            amount=float(pack["credits"]),
-            transaction_type=TRANSACTION_TYPE_TOPUP,
-            description=(
-                f"Top-up: {pack['credits']} credits "
-                f"for ${pack['price_usd']:.2f}"
-            ),
-        )
+        try:
+            new_balance = await credit_service.add_credits(
+                user_id=user_id,
+                amount=float(pack["credits"]),
+                transaction_type=TRANSACTION_TYPE_TOPUP,
+                description=(
+                    f"Top-up: {pack['credits']} credits "
+                    f"for ${pack['price_usd']:.2f}"
+                ),
+                reference_id=reference_id,
+            )
+        except Exception as exc:
+            # The credits may have been added even though the call reported an
+            # error (for example a lost reply): the card was charged, so report
+            # success rather than invite a second payment.
+            if not reference_id or not await _credit_was_applied(user_id, reference_id):
+                raise
+            print(f"WARNING: top-up {reference_id} reported an error after it was made: {exc}")
+            new_balance = await credit_service.get_user_balance(user_id)
         return {
             "user_id": user_id,
             "pack": pack,

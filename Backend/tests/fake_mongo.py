@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
+from pymongo.errors import OperationFailure
 
 
 def _get_path(doc: Dict[str, Any], path: str):
@@ -171,9 +172,28 @@ class FakeCollection:
         return "index"
 
 
+class _StandaloneClient:
+    """Like a local standalone MongoDB: sessions start, transactions don't."""
+
+    async def start_session(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def with_transaction(self, work):
+        raise OperationFailure(
+            "Transaction numbers are only allowed on a replica set member or mongos", code=20
+        )
+
+
 class FakeDB:
     def __init__(self):
         self._collections: Dict[str, FakeCollection] = {}
+        self.client = _StandaloneClient()
 
     def __getitem__(self, name) -> FakeCollection:
         return self._collections.setdefault(name, FakeCollection())

@@ -314,17 +314,17 @@ def _run_on(db, coro_fn):
 
 def test_a_referenced_payout_whose_reply_was_lost_is_not_repeated_on_retry():
     db = _world(STANDALONE)
-    real_update = db["users"].update_one
+    real_write = db["users"].find_one_and_update
     lost = {"left": 1}
 
     async def write_then_lose_reply(*args, **kwargs):
-        result = await real_update(*args, **kwargs)
+        result = await real_write(*args, **kwargs)
         if lost["left"]:
             lost["left"] -= 1
             raise RuntimeError("write result lost")
         return result
 
-    db["users"].update_one = write_then_lose_reply
+    db["users"].find_one_and_update = write_then_lose_reply
     payout = lambda: credit_service.add_credits(
         USER_ID, 3.0, "swap_credit", reference_id="swap_payout:r1"
     )

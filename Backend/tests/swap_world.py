@@ -91,11 +91,17 @@ class SwapWorld:
     async def _has_reference(self, reference_id):
         return reference_id in self.references
 
-    async def _deduct(self, user_id, amount, transaction_type="credit_deduct", description=None):
+    async def _deduct(
+        self, user_id, amount, transaction_type="credit_deduct", description=None, reference_id=None
+    ):
+        if reference_id and reference_id in self.applied_references:
+            return self.balances[user_id]  # like add_credits_once: taken only once
         if self.balances[user_id] < amount:
             raise ValueError("Insufficient credits")
         self.balances[user_id] -= amount
         self.ledger.append((user_id, -amount, transaction_type))
+        if reference_id:
+            self.applied_references.add(reference_id)
         return self.balances[user_id]
 
     @staticmethod

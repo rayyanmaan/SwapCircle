@@ -95,10 +95,26 @@ async def _with_transaction(client, work, fallback):
 # stands (the money has moved, so nothing retries it) and the pending entry is
 # written by the user's next credit change or balance check. The balance always
 # equals the starting balance plus the ledger plus anything pending.
+#
+# A change tied to something that must happen only once (a swap's payout or
+# hold, a refund, a top-up, a monthly bonus) carries a reference. The reference
+# goes onto the user in the same atomic write, and the write only matches while
+# it isn't there yet, so the change is made at most once however many times,
+# or however concurrently, it's attempted.
 
 
-def _ledger_entry(user_id: str, amount: float, transaction_type: str, description: str) -> Dict[str, Any]:
-    return {
+class _AlreadyApplied(Exception):
+    """The change's reference is already on the user: it was made before."""
+
+
+def _ledger_entry(
+    user_id: str,
+    amount: float,
+    transaction_type: str,
+    description: str,
+    reference_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    entry = {
         "operation_id": str(uuid4()),
         "user_id": user_id,
         "amount": amount,
@@ -106,24 +122,42 @@ def _ledger_entry(user_id: str, amount: float, transaction_type: str, descriptio
         "description": description,
         "created_at": datetime.now().isoformat(),
     }
+    if reference_id:
+        entry["reference_id"] = reference_id
+    return entry
 
 
 async def _change_balance(
-    db, user_id: str, delta: float, required: Optional[float] = None, session=None, pending=None
+    db,
+    user_id: str,
+    delta: float,
+    required: Optional[float] = None,
+    session=None,
+    pending=None,
+    reference: Optional[str] = None,
 ) -> float:
     """Add delta to the balance in one atomic write and return the new balance.
 
     With `required`, the write only matches while the balance is at least that
-    much. With `pending`, the ledger entry is stored on the user in the same write.
+    much. With `pending`, the ledger entry is stored on the user in the same
+    write. With `reference`, the write only matches while the reference isn't
+    on the user yet, and adds it; raises _AlreadyApplied if it was there.
     """
     users = db["users"]
     id_filter = _user_filter(user_id)
     query = dict(id_filter)
     if required is not None:
         query["credits"] = {"$gte": required}
+    if reference is not None:
+        query["applied_credit_refs"] = {"$ne": reference}
     update: Dict[str, Any] = {"$inc": {"credits": delta}}
+    push: Dict[str, Any] = {}
     if pending is not None:
-        update["$push"] = {"pending_ledger": pending}
+        push["pending_ledger"] = pending
+    if reference is not None:
+        push["applied_credit_refs"] = reference
+    if push:
+        update["$push"] = push
     doc = await users.find_one_and_update(
         query, update, return_document=ReturnDocument.AFTER, session=session
     )
@@ -131,6 +165,8 @@ async def _change_balance(
         user = await users.find_one(id_filter, session=session)
         if not user:
             raise ValueError(f"User {user_id} not found")
+        if reference is not None and reference in (user.get("applied_credit_refs") or []):
+            raise _AlreadyApplied(float(user.get("credits", 0.0)))
         raise ValueError(
             f"Insufficient credits. Current balance: {user.get('credits', 0.0)}, required: {required}"
         )
@@ -142,6 +178,9 @@ async def _write_ledger_entry(db, entry: Dict[str, Any], session=None) -> None:
     transactions = db["transactions"]
     if await transactions.find_one({"operation_id": entry["operation_id"]}, session=session):
         return
+    reference = entry.get("reference_id")
+    if reference and await transactions.find_one({"reference_id": reference}, session=session):
+        return  # this reference is already recorded (one entry per reference)
     try:
         await transactions.insert_one(dict(entry), session=session)
     except DuplicateKeyError:
@@ -167,14 +206,37 @@ async def flush_pending_ledger(db, user_id: str) -> int:
     return len(pending)
 
 
+async def _ensure_reference_recorded(db, user_id: str, entry: Dict[str, Any], session=None) -> None:
+    """For a change already made: write its ledger entry if it's in neither
+    the ledger nor pending (left out by an older version of this code)."""
+    reference = entry["reference_id"]
+    if await db["transactions"].find_one({"reference_id": reference}, session=session):
+        return
+    user = await db["users"].find_one(_user_filter(user_id), session=session)
+    if any(e.get("reference_id") == reference for e in (user or {}).get("pending_ledger") or []):
+        return
+    try:
+        await _write_ledger_entry(db, entry, session=session)
+    except DuplicateKeyError:
+        pass  # recorded at the same moment by another call
+
+
 async def _apply_credit_change(
     db, user_id: str, delta: float, entry: Dict[str, Any], required: Optional[float] = None
 ) -> float:
     """Change the balance and record the ledger entry, as one transaction where
-    the server supports it, else with the pending-entry fallback above."""
+    the server supports it, else with the pending-entry fallback above. A change
+    with a reference that was already made returns the balance unchanged."""
+    reference = entry.get("reference_id")
 
     async def in_transaction(session):
-        balance = await _change_balance(db, user_id, delta, required, session=session)
+        try:
+            balance = await _change_balance(
+                db, user_id, delta, required, session=session, reference=reference
+            )
+        except _AlreadyApplied as done:
+            await _ensure_reference_recorded(db, user_id, entry, session=session)
+            return done.args[0]
         await _write_ledger_entry(db, entry, session=session)
         return balance
 
@@ -187,7 +249,13 @@ async def _apply_credit_change(
             await flush_pending_ledger(db, user_id)
         except Exception as exc:
             print(f"WARNING: could not write pending ledger entries for {user_id}: {exc}")
-        balance = await _change_balance(db, user_id, delta, required, pending=entry)
+        try:
+            balance = await _change_balance(
+                db, user_id, delta, required, pending=entry, reference=reference
+            )
+        except _AlreadyApplied as done:
+            await _ensure_reference_recorded(db, user_id, entry)
+            return done.args[0]
         try:
             await _settle_pending(db, user_id, entry)
         except Exception as exc:
@@ -286,38 +354,21 @@ async def add_credits_once(
     """Add credits for something that must only ever pay out once.
 
     The balance and the reference go into the user document in one atomic
-    write, so the reference being there means the credits were added. The
-    ledger entry is written after; if that fails, calling again writes the
-    missing ledger entry without adding the credits a second time.
+    write, so the reference being there means the credits were added (see the
+    notes above _AlreadyApplied).
 
     Safe to call any number of times with the same reference_id. Returns the
     user's balance.
     """
     db = get_db()
-    users = db["users"]
-    id_filter = _user_filter(user_id)
-
-    result = await users.update_one(
-        {**id_filter, "applied_credit_refs": {"$ne": reference_id}},
-        {"$inc": {"credits": amount}, "$push": {"applied_credit_refs": reference_id}},
+    entry = _ledger_entry(
+        user_id,
+        amount,
+        transaction_type,
+        description or f"Added {amount} credits to account",
+        reference_id=reference_id,
     )
-    if result.matched_count == 0 and not await users.find_one(id_filter):
-        raise ValueError(f"User {user_id} not found")
-
-    if not await has_transaction_with_reference(reference_id):
-        try:
-            await _record_transaction(
-                user_id=user_id,
-                amount=amount,
-                transaction_type=transaction_type,
-                description=description or f"Added {amount} credits to account",
-                reference_id=reference_id,
-            )
-        except DuplicateKeyError:
-            pass  # another call recorded it at the same moment
-
-    user = await users.find_one(id_filter)
-    return float((user or {}).get("credits", 0.0))
+    return await _apply_credit_change(db, user_id, amount, entry)
 
 
 async def refund_credits(
@@ -487,6 +538,7 @@ async def deduct_credits(
     amount: float,
     transaction_type: str = TRANSACTION_TYPE_CREDIT_DEDUCT,
     description: str = None,
+    reference_id: Optional[str] = None,
 ) -> float:
     """Deduct credits from user account and return new balance.
 
@@ -498,6 +550,8 @@ async def deduct_credits(
         amount: The amount of credits to deduct (must be positive)
         transaction_type: Type of transaction (defaults to TRANSACTION_TYPE_CREDIT_DEDUCT)
         description: Optional description of why credits were deducted
+        reference_id: Ties the deduction to something that must only be charged
+            once; a repeat with the same reference changes nothing
 
     Returns:
         The new credit balance after the deduction
@@ -513,7 +567,7 @@ async def deduct_credits(
     if db is None:
         # Graceful fallback for test environments without a live DB
         return 0.0
-    entry = _ledger_entry(user_id, amount, transaction_type, description)
+    entry = _ledger_entry(user_id, amount, transaction_type, description, reference_id=reference_id)
     return await _apply_credit_change(db, user_id, -amount, entry, required=amount)
 
 
