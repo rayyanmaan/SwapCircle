@@ -8,11 +8,10 @@ import SwapRequests from './SwapRequests';
 import SwapHistory from './SwapHistory';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatCredits } from '@/utils/credits';
-import { ratingAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { toListingCardData } from '@/utils/itemTransforms';
 import RatingDisplay from './RatingDisplay';
-import StarRating from './StarRating';
+import ProfileReviews from './ProfileReviews';
 import { FaLocationDot } from 'react-icons/fa6';
 import { useProfileData } from '@/hooks/useProfileData';
 import { useFavorites } from '@/hooks/useFavorites';
@@ -54,7 +53,7 @@ export default function Profile({ username: usernameProp }) {
       setActiveTab(tabParam);
     }
   }, [searchParams]);
-  const { user, setUser, listings, swapHistory, ratingStats, setRatingStats, loading, error, isOwnProfile } = useProfileData(
+  const { user, setUser, listings, swapHistory, ratingStats, loading, error, isOwnProfile } = useProfileData(
     username,
     isAuthenticated,
     authUser,
@@ -229,19 +228,6 @@ export default function Profile({ username: usernameProp }) {
               {isOwnProfile && (
                 <p className="text-ink-soft text-sm mb-3">{user.email}</p>
               )}
-              {!isOwnProfile && isAuthenticated && (
-                <div className="mb-3">
-                  <StarRating 
-                    ratedUserId={user.id}
-                    onRatingChange={(stars) => {
-                      // Refresh rating stats after rating
-                      ratingAPI.getRatingStats(user.id).then(stats => {
-                        setRatingStats(stats);
-                      }).catch(err => console.error('Error fetching rating stats:', err));
-                    }}
-                  />
-                </div>
-              )}
               
               {/* Bio */}
               {user.bio && (
@@ -400,6 +386,13 @@ export default function Profile({ username: usernameProp }) {
           </div>
         )}
       </div>
+
+      {/* Reviews from completed swaps */}
+      <ProfileReviews
+        userId={user.id}
+        averageRating={ratingStats.average_rating}
+        totalRatings={ratingStats.total_ratings}
+      />
 
       {/* Tabs Navigation */}
       <div className="inline-flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1 mb-6">
