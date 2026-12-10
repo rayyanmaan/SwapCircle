@@ -251,6 +251,31 @@ describe('SwapHistory', () => {
       )
     })
 
+    test('after posting, History confirms the review is posted', async () => {
+      await renderHistory([swap()])
+      await userEvent.click(screen.getByRole('button', { name: 'Leave a review' }))
+      await userEvent.click(screen.getByRole('radio', { name: '4 stars' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Post review' }))
+
+      expect(await screen.findByRole('status')).toHaveTextContent('Thanks, your review is posted.')
+      await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    test('a swap already reviewed elsewhere shows no posted notice', async () => {
+      const { ratingAPI } = require('@/services/api')
+      ratingAPI.createReview.mockRejectedValueOnce(Object.assign(new Error('Already'), { status: 409 }))
+      await renderHistory([swap()])
+      await userEvent.click(screen.getByRole('button', { name: 'Leave a review' }))
+      await userEvent.click(screen.getByRole('radio', { name: '4 stars' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Post review' }))
+
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Leave a review' })).not.toBeInTheDocument()
+      )
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
     test('a swap already reviewed elsewhere stops offering a review too', async () => {
       const { ratingAPI } = require('@/services/api')
       ratingAPI.createReview.mockRejectedValueOnce(Object.assign(new Error('Already'), { status: 409 }))

@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { useAuth } from '@/contexts/AuthContext';
-import { ArrowUpRight, ArrowDownLeft } from '@/components/icons';
+import { ArrowUpRight, ArrowDownLeft, Check } from '@/components/icons';
 import { declineReasonText } from '@/utils/declineReasons';
 import { expiredText } from '@/utils/pickupDeadline';
 import ReviewModal from './ReviewModal';
@@ -24,6 +24,7 @@ export default function SwapHistory() {
   const [error, setError] = useState(null);
   // The review prompt for one completed swap: { requestId, otherName }
   const [reviewing, setReviewing] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   // The other person in the swap, as the review prompt names them.
   const otherPersonName = (swap) => {
@@ -119,6 +120,24 @@ export default function SwapHistory() {
 
   return (
     <div className="space-y-4">
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-4 p-4 bg-ok-wash border border-ok/30 text-ok"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Check className="w-4 h-4" /> {notice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="microlabel text-ok hover:opacity-70"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="swap-history-tabs inline-flex rounded-md overflow-hidden bg-white border border-swapcircle mb-4" role="tablist" aria-label="Swap history tabs">
         <button
@@ -283,9 +302,10 @@ export default function SwapHistory() {
         swapRequestId={reviewing?.requestId}
         otherName={reviewing?.otherName}
         onClose={() => setReviewing(null)}
-        onReviewed={() => {
+        onReviewed={(review) => {
           markReviewed(reviewing.requestId);
           setReviewing(null);
+          if (!review?.alreadyReviewed) setNotice('Thanks, your review is posted.');
         }}
       />
     </div>
