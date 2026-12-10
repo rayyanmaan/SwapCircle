@@ -122,9 +122,12 @@ def test_confirm_notifies_owner(world):
     world.notify_mock.reset_mock()
     world.confirm(request_id)
 
-    kwargs = world.notify_mock.call_args.kwargs
+    [kwargs] = [
+        c.kwargs
+        for c in world.notify_mock.call_args_list
+        if c.kwargs["event_type"] == "swap_completed"
+    ]
     assert kwargs["user_id"] == "owner"
-    assert kwargs["event_type"] == "swap_completed"
     assert kwargs["message"] == "You received 3 credits for Olive jacket."
 
 

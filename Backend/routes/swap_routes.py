@@ -885,6 +885,7 @@ async def confirm_swap(
         background_tasks.add_task(activity_emails.send_credits_released_email, **released_email)
 
     # The swap is done and paid; a failed notification must not report an error.
+    buyer = None
     try:
         buyer = await get_user_by_id(user_id)
         await notification_service.create_notification(
@@ -902,6 +903,25 @@ async def confirm_swap(
         )
     except Exception as exc:
         print(f"WARNING: swap {request_id} completed but owner notification failed: {exc}")
+
+    # Ask the owner to review the buyer; the buyer is asked straight after
+    # Got it, in the app. A failure here must not report an error either.
+    try:
+        buyer_name = (buyer or {}).get("full_name") or (buyer or {}).get("username") or "the buyer"
+        await notification_service.create_notification(
+            user_id=owner_id,
+            event_type="review_prompt",
+            request_id=request_id,
+            item_id=item_id,
+            message=f"How was your swap with {buyer_name}?",
+            metadata={
+                "item_title": item_title,
+                "other_user_id": user_id,
+                "other_user_name": buyer_name,
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} completed but review prompt failed: {exc}")
 
     return {
         "status": SwapRequestStatus.COMPLETED.value,

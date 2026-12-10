@@ -345,3 +345,59 @@ def test_history_has_no_review_flag_on_swaps_that_didnt_complete(world):
     history = world.call("GET", "/swaps/history", "buyer").json()
     swap = next(s for s in history if s["id"] == request_id)
     assert "reviewed_by_me" not in swap
+
+
+# ---- asking the owner -------------------------------------------------------------------
+
+
+def _notifications(world, event_type):
+    return [c.kwargs for c in world.notify_mock.call_args_list if c.kwargs.get("event_type") == event_type]
+
+
+def test_got_it_asks_the_owner_to_review_the_buyer(world):
+    request_id = _completed(world)
+
+    [prompt] = _notifications(world, "review_prompt")
+    assert prompt["user_id"] == "owner"
+    assert prompt["request_id"] == request_id
+    assert prompt["message"].startswith("How was your swap with ")
+    assert prompt["metadata"]["other_user_id"] == "buyer"
+    assert prompt["metadata"]["item_title"] == "Olive jacket"
+
+
+def test_only_got_it_asks_for_a_review(world):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+    assert world.decline(request_id).status_code == 200
+    assert _notifications(world, "review_prompt") == []
+
+
+def test_a_second_got_it_doesnt_ask_again(world):
+    request_id = _completed(world)
+    assert world.confirm(request_id).status_code == 400
+    assert len(_notifications(world, "review_prompt")) == 1
+
+
+def test_a_failed_prompt_still_completes_the_swap(world):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+
+    async def fail_prompt(**kwargs):
+        if kwargs.get("event_type") == "review_prompt":
+            raise RuntimeError("notifications down")
+        return {"id": "n1"}
+
+    world.notify_mock.side_effect = fail_prompt
+    assert world.confirm(request_id).status_code == 200
+    assert world.swap_doc(request_id)["status"] == "completed"
+
+
+def test_the_prompt_is_still_sent_if_looking_up_the_buyer_fails(world):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+
+    with patch("routes.swap_routes.get_user_by_id", AsyncMock(side_effect=RuntimeError("db down"))):
+        assert world.confirm(request_id).status_code == 200
+
+    [prompt] = _notifications(world, "review_prompt")
+    assert prompt["message"] == "How was your swap with the buyer?"
