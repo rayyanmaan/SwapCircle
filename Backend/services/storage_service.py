@@ -40,6 +40,14 @@ def _convert_id(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return doc
 
 
+async def count_items_for_owner(owner_id: str) -> int:
+    """How many items this person has listed that still exist, in any status."""
+    db = _get_db_optional()
+    if db is None or not owner_id:
+        return 0
+    return await db["items"].count_documents({"owner_id": owner_id})
+
+
 async def list_items(
     owner_id: Optional[str] = None, status: Optional[str] = None
 ) -> List[Dict[str, Any]]:
