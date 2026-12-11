@@ -177,3 +177,36 @@ def test_the_owner_and_buyer_are_compared_as_ids_not_as_text():
 
     assert summary["changed"] == 0
     assert summary["skipped"][0]["reason"] == "item owner is the buyer"
+
+
+def test_an_objectid_owner_is_saved_in_its_stored_form():
+    """Profiles look owners up by the canonical (lowercase) id."""
+    oid = "abcdefabcdefabcdefabcdef"
+    db = _one(oid.upper())
+
+    summary = asyncio.run(backfill(db, dry_run=True))
+    assert summary["requests"][0]["owner_id"] == oid
+
+    asyncio.run(backfill(db))
+    assert db["swap_requests"].docs[0]["owner_id"] == oid
+
+
+def test_a_plain_text_owner_id_is_kept_as_written():
+    db = _one("Owner-7")
+
+    asyncio.run(backfill(db))
+
+    assert db["swap_requests"].docs[0]["owner_id"] == "Owner-7"
+
+
+def test_a_backfilled_owner_sees_the_swap_on_their_profile():
+    from unittest.mock import patch
+
+    from services import swap_service
+
+    oid = "abcdefabcdefabcdefabcdef"
+    db = _one(oid.upper())
+    asyncio.run(backfill(db))
+    with patch("services.swap_service._get_db_optional", return_value=db):
+        assert asyncio.run(swap_service.count_completed_swaps(oid)) == 1
+        assert len(asyncio.run(swap_service.get_completed_swaps(oid))) == 1

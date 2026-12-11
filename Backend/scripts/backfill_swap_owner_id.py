@@ -16,6 +16,9 @@ Requests are skipped, and listed for a manual check, when:
   - the item's owner is the buyer on the request, compared as ids so letter
     case doesn't matter, which can't be right.
 
+The owner is saved in its stored form (an ObjectId-style id in lowercase),
+the form profiles look it up by.
+
 It only sets `owner_id` on swap request documents. It never touches credits,
 balances, transactions, items or statuses. Safe to run twice: each update is
 guarded on owner_id still being missing or null, and a second run finds
@@ -39,14 +42,18 @@ from bson import ObjectId
 NO_OWNER = {"owner_id": None}
 
 
+def _canonical_id(value: Any) -> Any:
+    """A user id in its stored form: an ObjectId-style id in lowercase, the
+    form profiles look owners up by. Any other id is kept as written."""
+    try:
+        return str(ObjectId(value))
+    except Exception:
+        return value
+
+
 def _same_id(a: Any, b: Any) -> bool:
     """Two user ids name the same person (ObjectId-style ids in any case)."""
-    def canonical(value):
-        try:
-            return str(ObjectId(value))
-        except Exception:
-            return value
-    return canonical(a) == canonical(b)
+    return _canonical_id(a) == _canonical_id(b)
 
 
 async def _find_item(db, item_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -96,6 +103,9 @@ async def backfill(db, dry_run: bool = False) -> Dict[str, Any]:
             skipped.append({**row, "reason": "item owner is the buyer"})
             continue
 
+        # Saved in the form profiles look it up by.
+        owner_id = _canonical_id(owner_id)
+        row["owner_id"] = owner_id
         rows.append(row)
         if dry_run:
             continue
