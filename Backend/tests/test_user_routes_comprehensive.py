@@ -13,17 +13,14 @@ def client():
     return TestClient(app)
 
 
-class TestListUsers:
-    """Tests for GET /users/ endpoint."""
-    
-    def test_list_users_success(self, client, mock_user):
-        """Test listing all users."""
-        with patch("routes.user_routes.user_service.list_users", return_value=[mock_user]):
-            response = client.get("/users/")
-            assert response.status_code == 200
-            data = response.json()
-            assert "users" in data
-            assert isinstance(data["users"], list)
+class TestNoUserList:
+    """There is no endpoint that lists every user's account."""
+
+    def test_users_root_lists_nobody(self, client):
+        for path in ("/users/", "/users"):
+            response = client.get(path, follow_redirects=True)
+            assert response.status_code in (404, 405), path
+            assert "users" not in (response.json() or {})
 
 
 class TestGetUserByUsername:

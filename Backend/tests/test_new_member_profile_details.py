@@ -228,3 +228,30 @@ def test_a_new_account_records_when_it_was_created():
 def test_a_new_accounts_profile_shows_its_join_date(world):
     world.users["owner"]["created_at"] = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
     assert _by_username(world, "owner")["joined_at"].startswith("2026-12-12T10:00")
+
+
+# ---- no raw account records -------------------------------------------------------------------
+
+
+def test_no_route_returns_raw_account_records(world):
+    """No profile or list route returns the stored account document."""
+    world.users["owner"].update(password_hash="synthetic-hash", salt="s", email_verification_hash="h")
+    world.db["users"].docs.append(
+        {"_id": ObjectId(), "username": "synthetic", "password_hash": "synthetic-hash", "salt": "s"}
+    )
+    with patch("services.user_service.get_db", return_value=world.db):
+        for path in ("/users/", "/users", "/users/owner", "/users/username/owner"):
+            res = world.call("GET", path, follow_redirects=True)
+            assert "synthetic-hash" not in res.text, path
+            assert "password_hash" not in res.text, path
+
+
+def test_reading_profiles_moves_no_credits(world):
+    request_id = world.request_swap()
+    assert world.approve(request_id).status_code == 200
+    balances, swap = dict(world.balances), dict(world.swap_doc(request_id))
+    for _ in range(2):
+        _by_id(world, "owner")
+        _by_username(world, "buyer", "owner")
+    assert world.balances == balances
+    assert world.swap_doc(request_id) == swap

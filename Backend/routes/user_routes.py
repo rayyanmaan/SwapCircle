@@ -130,13 +130,6 @@ async def search_users(
             detail=f"Failed to search users: {str(e)}"
         )
 
-@router.get("/")
-async def list_users():
-    """List all users"""
-    rows = await user_service.list_users()
-    return {"users": rows}
-
-
 @router.get("/username/{username}", response_model=UserOut)
 async def get_user_by_username(username: str, request: Request):
     """Get user by username. Email, credits, favorites and sizes are only

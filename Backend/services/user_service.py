@@ -29,15 +29,6 @@ def _convert_id(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return doc
 
 
-async def list_users() -> List[Dict[str, Any]]:
-    """List all users."""
-    db = get_db()
-    users_collection = db["users"]
-    cursor = users_collection.find({})
-    users = await cursor.to_list(length=None)
-    return [_convert_id(user) for user in users]
-
-
 async def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
     """Get user by email address."""
     db = get_db()
