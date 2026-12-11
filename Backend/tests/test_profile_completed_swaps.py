@@ -278,3 +278,31 @@ def test_the_list_needs_no_login(world):
     _completed(world)
 
     assert world.call("GET", "/users/owner/swap-history").status_code == 200
+
+
+# ---- however the id is written --------------------------------------------------------
+
+
+def test_the_count_is_the_same_whatever_case_the_id_is_written_in(world):
+    """An ObjectId-style id resolves in any case; the count follows it."""
+    canonical = "abcdefabcdefabcdefabcdef"
+    _stored_swap(world, owner=canonical)
+    _stored_swap(world, owner="third", buyer=canonical)
+    person = {**world.users["owner"], "id": canonical}
+
+    with patch("services.user_service.get_user_by_id", AsyncMock(return_value=person)):
+        lower = world.call("GET", f"/users/{canonical}").json()
+        upper = world.call("GET", f"/users/{canonical.upper()}").json()
+
+    assert lower["completed_swaps"] == upper["completed_swaps"] == 2
+
+
+def test_the_list_is_the_same_whatever_case_the_id_is_written_in(world):
+    canonical = "abcdefabcdefabcdefabcdef"
+    gave = _stored_swap(world, owner=canonical, completed_at="2026-11-01T10:00:00")
+    got = _stored_swap(world, owner="third", buyer=canonical, completed_at="2026-10-01T10:00:00")
+
+    entries = _history(world, canonical.upper()).json()
+
+    assert [(e["id"], e["role"]) for e in entries] == [(gave, "gave"), (got, "got")]
+

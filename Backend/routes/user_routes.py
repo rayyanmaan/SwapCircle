@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException, status, Request, UploadFile, File, Depends
 from typing import Optional, List
 from fastapi import Query
+from bson import ObjectId
 from services import storage_service, swap_service
 from services import user_service, auth_service, image_service
 from models.user_model import ProfileSwapOut, UserOut
@@ -194,6 +195,15 @@ async def get_user_reviews(user_id: str, limit: int = Query(10, ge=1, le=50)):
     ]
 
 
+def _canonical_user_id(user_id: str) -> str:
+    """The user id as stored. An ObjectId-style id finds the user in any
+    letter case, so counts and lists use its canonical (lowercase) form."""
+    try:
+        return str(ObjectId(user_id))
+    except Exception:
+        return user_id
+
+
 def _first_image_url(item: Optional[dict]) -> Optional[str]:
     images = (item or {}).get("images") or []
     first = images[0] if images else None
@@ -207,6 +217,7 @@ async def get_user_swap_history(user_id: str, limit: int = Query(10, ge=1, le=50
     """A person's most recent completed swaps, newest first: the item, whether
     they gave or got it, and when. Public, like the rest of a profile; only
     completed swaps are shown, and never who was on the other side."""
+    user_id = _canonical_user_id(user_id)
     swaps = await swap_service.get_completed_swaps(user_id, limit)
     entries = []
     for swap in swaps:
@@ -275,7 +286,7 @@ async def get_user(user_id: str, request: Request):
         favorites=user.get("favorites", []),
         average_rating=rating_stats.get("average_rating"),
         total_ratings=rating_stats.get("total_ratings", 0),
-        completed_swaps=await swap_service.count_completed_swaps(user_id),
+        completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
     )
 
 
@@ -428,7 +439,7 @@ async def patch_user(user_id: str, request: Request):
             linkedin_url=updated_user.get("linkedin_url"),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
-            completed_swaps=await swap_service.count_completed_swaps(user_id),
+            completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
             sizes=updated_user.get("sizes"),
         )
     except Exception as e:
@@ -522,7 +533,7 @@ async def upload_profile_picture(
             favorites=updated_user.get("favorites", []),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
-            completed_swaps=await swap_service.count_completed_swaps(user_id),
+            completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
         )
     except HTTPException:
         raise
@@ -611,7 +622,7 @@ async def remove_profile_picture(user_id: str, request: Request):
             favorites=updated_user.get("favorites", []),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
-            completed_swaps=await swap_service.count_completed_swaps(user_id),
+            completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
         )
     except HTTPException:
         raise
