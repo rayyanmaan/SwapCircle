@@ -246,6 +246,17 @@ def test_no_route_returns_raw_account_records(world):
             assert "password_hash" not in res.text, path
 
 
+def test_a_join_date_with_spaces_comes_back_trimmed(world):
+    world.users["owner"]["created_at"] = " 2026-12-01T10:00:00+00:00 "
+    assert _by_id(world, "owner")["joined_at"] == "2026-12-01T10:00:00+00:00"
+    assert _by_username(world, "owner")["joined_at"] == "2026-12-01T10:00:00+00:00"
+
+
+def test_a_z_suffix_join_date_is_kept(world):
+    world.users["owner"]["created_at"] = "2026-12-01T10:00:00Z"
+    assert _by_id(world, "owner")["joined_at"] == "2026-12-01T10:00:00Z"
+
+
 def test_reading_profiles_moves_no_credits(world):
     request_id = world.request_swap()
     assert world.approve(request_id).status_code == 200

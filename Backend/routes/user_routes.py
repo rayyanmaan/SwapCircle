@@ -206,11 +206,12 @@ def _joined_at(created_at) -> Optional[str]:
     if isinstance(created_at, datetime):
         return created_at.isoformat()
     if isinstance(created_at, str) and created_at.strip():
+        text = created_at.strip()
         try:
-            datetime.fromisoformat(created_at.strip().replace("Z", "+00:00"))
+            datetime.fromisoformat(text.replace("Z", "+00:00"))
         except ValueError:
             return None
-        return created_at
+        return text
     return None
 
 
