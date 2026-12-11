@@ -10,6 +10,7 @@ import { formatChatTime } from '@/utils/chatTime';
 import { pickupAgreedText } from '@/utils/pickupDeadline';
 import ReportModal from './ReportModal';
 import PickupCard from './PickupCard';
+import { CompactSwapTracker } from './SwapTracker';
 import PickupSuggestModal from './PickupSuggestModal';
 import { Avatar, ItemThumb, DELETED_ITEM_TEXT } from './MessagesInbox';
 
@@ -239,6 +240,15 @@ export default function ConversationView({ conversationId }) {
             }
           : prev
       );
+      // Whose turn it is comes from the server; read the swap again, but only
+      // take a reply that already knows about this card (an older one would
+      // put back the previous suggestion).
+      conversationsAPI
+        .get(conversationId)
+        .then((conv) => {
+          if (conv?.swap?.open_pickup_proposal?.message_id === card.id) setConversation(conv);
+        })
+        .catch((err) => console.error('Error refreshing the conversation:', err));
       setSuggestOpen(false);
     } catch (err) {
       setSuggestError(err.message || 'Could not suggest a pickup. Please try again.');
@@ -337,6 +347,11 @@ export default function ConversationView({ conversationId }) {
             {reported ? 'Reported' : 'Report'}
           </button>
         </header>
+
+        {/* Where the swap stands and who acts next, on an approved swap */}
+        {swap?.status === 'approved' && (
+          <CompactSwapTracker swap={swap} viewerRole={conversation.role} otherName={otherName} />
+        )}
 
         {/* Pickup card: only for an approved swap between these two people */}
         {canSuggestPickup && (
