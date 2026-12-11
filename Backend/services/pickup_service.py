@@ -110,8 +110,11 @@ def check_pickup_time(swap: Dict[str, Any], moment: datetime, now: datetime) -> 
         raise PickupError(400, TOO_LATE)
 
 
-def swap_summary(swap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """What the chat needs to know about the swap to show pickup cards."""
+async def swap_summary(
+    swap: Optional[Dict[str, Any]], owner_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """What the chat needs to know about the swap to show pickup cards.
+    `owner_id` is the conversation's owner, for swaps that don't store one."""
     if not swap:
         return None
     latest = latest_pickup_time(swap)
@@ -120,7 +123,7 @@ def swap_summary(swap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         "status": swap.get("status"),
         # The tracker at the top of the conversation
         "overdue": pickup_deadline_service.is_overdue(swap),
-        **swap_progress.next_step(swap),
+        **await swap_progress.next_step_for(swap, owner_id),
         "approved_at": swap.get("approved_at"),
         "pickup_by": swap.get("pickup_by"),
         "pickup_time": swap.get("pickup_time"),

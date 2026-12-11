@@ -262,6 +262,118 @@ def test_an_old_request_without_an_owner_still_finds_who_answers(world):
     assert _step(_as_buyer(world, request_id)) == ("buyer", "respond_to_pickup")
 
 
+def _make_suggestion_past(world, message_id, minutes=5):
+    message = next(m for m in world.db["messages"].docs if str(m["_id"]) == message_id)
+    message["pickup"]["time"] = (datetime.now() - timedelta(minutes=minutes)).isoformat()
+
+
+def test_a_suggestion_whose_time_has_passed_asks_for_a_new_one(world):
+    """Accept refuses a past time, so the tracker never asks anyone to accept it."""
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    message_id = _suggest(world, conversation_id, user="buyer")
+    _make_suggestion_past(world, message_id)
+
+    accept = world.call("POST", f"/conversations/{conversation_id}/pickup/{message_id}/accept", "owner")
+    assert accept.status_code == 400
+    assert _both(world, request_id) == (("either", "suggest_pickup"),) * 2
+    swap = world.call("GET", f"/conversations/{conversation_id}", "owner").json()["swap"]
+    assert _step(swap) == ("either", "suggest_pickup")
+
+
+def test_a_past_suggestion_after_agreeing_goes_back_to_the_agreed_pickup(world):
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    _accept(world, conversation_id, _suggest(world, conversation_id, user="buyer", days=2), user="owner")
+    late = _suggest(world, conversation_id, user="owner", days=1)
+    _make_suggestion_past(world, late)
+
+    assert _both(world, request_id) == (("buyer", "confirm_or_decline_item"),) * 2
+
+
+def test_a_suggestion_still_in_the_future_is_answered(world):
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    message_id = _suggest(world, conversation_id, user="buyer")
+    message = next(m for m in world.db["messages"].docs if str(m["_id"]) == message_id)
+    message["pickup"]["time"] = (datetime.now() + timedelta(minutes=5)).isoformat()
+
+    assert _both(world, request_id) == (("owner", "respond_to_pickup"),) * 2
+
+
+def test_a_suggestion_past_the_latest_pickup_day_asks_for_a_new_one(world):
+    """Accept also refuses a time after the latest pickup day; the tracker agrees."""
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    _suggest(world, conversation_id, user="buyer", days=1)
+    world.swap_doc(request_id)["approved_at"] = (datetime.now() - timedelta(days=30)).isoformat()
+    world.swap_doc(request_id)["pickup_by"] = (datetime.now() + timedelta(days=1)).isoformat()
+
+    assert _step(_as_owner(world, request_id)) == ("either", "suggest_pickup")
+
+
+def test_a_suggestion_whose_card_is_gone_asks_for_a_new_one(world):
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    message_id = _suggest(world, conversation_id, user="buyer")
+    world.db["messages"].docs[:] = [m for m in world.db["messages"].docs if str(m["_id"]) != message_id]
+
+    assert _step(_as_owner(world, request_id)) == ("either", "suggest_pickup")
+
+
+def test_a_past_suggestion_is_reported_the_same_way_in_history_fields(world):
+    """History only has ended swaps, so the time check never changes them."""
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    _make_suggestion_past(world, _suggest(world, conversation_id))
+    world.confirm(request_id)
+
+    data = world.call("GET", "/swaps/history", "buyer").json()
+    swap = next(s for s in data if s["id"] == request_id)
+    assert _step(swap) == ("none", "none")
+
+
+@pytest.mark.parametrize(
+    "proposed_by",
+    ["owner_oid", "owner_oid_upper", "owner_oid_padded"],
+)
+def test_the_same_person_written_differently_is_still_one_side(proposed_by):
+    owner = ObjectId()
+    forms = {
+        "owner_oid": owner,
+        "owner_oid_upper": str(owner).upper(),
+        "owner_oid_padded": f" {owner} ",
+    }
+    swap = {
+        "status": "approved",
+        "requester_id": "buyer",
+        "owner_id": str(owner),
+        "open_pickup_proposal": {"message_id": "m1", "proposed_by": forms[proposed_by]},
+    }
+    assert next_step(swap)["next_actor"] == "buyer"
+
+
+def test_a_buyer_written_differently_is_still_the_buyer():
+    buyer = ObjectId()
+    swap = {
+        "status": "approved",
+        "requester_id": str(buyer).upper(),
+        "owner_id": "owner",
+        "open_pickup_proposal": {"message_id": "m1", "proposed_by": buyer},
+    }
+    assert next_step(swap)["next_actor"] == "owner"
+
+
+def test_the_conversation_uses_its_own_owner_when_the_swap_has_none(world):
+    request_id = _approved(world)
+    conversation_id = _conversation(world)
+    _suggest(world, conversation_id, user="owner")
+    world.swap_doc(request_id).pop("owner_id")
+
+    swap = world.call("GET", f"/conversations/{conversation_id}", "buyer").json()["swap"]
+    assert _step(swap) == ("buyer", "respond_to_pickup")
+
+
 # ---- the conversation header --------------------------------------------------------------
 
 
