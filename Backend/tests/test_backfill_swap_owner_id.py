@@ -3,6 +3,8 @@
 import asyncio
 import copy
 
+import pytest
+
 from bson import ObjectId
 
 from scripts.backfill_swap_owner_id import backfill
@@ -138,3 +140,40 @@ def test_a_backfilled_swap_counts_on_the_owners_profile():
         asyncio.run(backfill(db))
         assert asyncio.run(swap_service.count_completed_swaps("o1")) == 1
         assert asyncio.run(swap_service.count_completed_swaps("b1")) == 3
+
+
+_MISSING = object()
+
+
+def _one(item_owner, requester="buyer"):
+    db = FakeDB()
+    item_id = ObjectId()
+    item = {"_id": item_id, "title": "Odd"}
+    if item_owner is not _MISSING:
+        item["owner_id"] = item_owner
+    db["items"].docs.append(item)
+    db["swap_requests"].docs.append(
+        {"_id": 1, "status": "completed", "item_id": str(item_id), "requester_id": requester}
+    )
+    return db
+
+
+@pytest.mark.parametrize("owner", [["o1", "o2"], {"id": "o1"}, 42, "   ", ""])
+def test_a_malformed_item_owner_is_skipped_not_copied(owner):
+    db = _one(owner)
+
+    summary = asyncio.run(backfill(db))
+
+    assert summary["changed"] == 0
+    assert "owner_id" not in db["swap_requests"].docs[0]
+    assert summary["skipped"][0]["reason"] in ("item has no owner", "item owner is not a valid id")
+
+
+def test_the_owner_and_buyer_are_compared_as_ids_not_as_text():
+    oid = "abcdefabcdefabcdefabcdef"
+    db = _one(oid, requester=oid.upper())
+
+    summary = asyncio.run(backfill(db))
+
+    assert summary["changed"] == 0
+    assert summary["skipped"][0]["reason"] == "item owner is the buyer"

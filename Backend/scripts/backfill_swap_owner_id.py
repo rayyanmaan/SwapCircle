@@ -11,7 +11,10 @@ swap.
 
 Requests are skipped, and listed for a manual check, when:
   - the item no longer exists, or has no owner;
-  - the item's owner is the buyer on the request, which can't be right.
+  - the item's owner isn't a single id (a list, a number, blank text), which
+    would match the wrong people once copied;
+  - the item's owner is the buyer on the request, compared as ids so letter
+    case doesn't matter, which can't be right.
 
 It only sets `owner_id` on swap request documents. It never touches credits,
 balances, transactions, items or statuses. Safe to run twice: each update is
@@ -34,6 +37,16 @@ from bson import ObjectId
 
 # Matches owner_id missing or stored as null.
 NO_OWNER = {"owner_id": None}
+
+
+def _same_id(a: Any, b: Any) -> bool:
+    """Two user ids name the same person (ObjectId-style ids in any case)."""
+    def canonical(value):
+        try:
+            return str(ObjectId(value))
+        except Exception:
+            return value
+    return canonical(a) == canonical(b)
 
 
 async def _find_item(db, item_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -73,10 +86,13 @@ async def backfill(db, dry_run: bool = False) -> Dict[str, Any]:
         if item is None:
             skipped.append({**row, "reason": "item not found"})
             continue
-        if not owner_id:
+        if owner_id is None or owner_id == "":
             skipped.append({**row, "reason": "item has no owner"})
             continue
-        if owner_id == doc.get("requester_id"):
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            skipped.append({**row, "reason": "item owner is not a valid id"})
+            continue
+        if _same_id(owner_id, doc.get("requester_id")):
             skipped.append({**row, "reason": "item owner is the buyer"})
             continue
 
