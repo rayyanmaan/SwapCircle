@@ -3,6 +3,7 @@
 Stores users in MongoDB `users` collection with support for async operations.
 """
 
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -145,6 +146,8 @@ async def create_user(
         "email_verified": False,
         "salt": salt,
         "password_hash": password_hash,
+        # Shown on the profile as "Joined [month year]"
+        "created_at": datetime.now(timezone.utc),
     }
     result = await users_collection.insert_one(user)
     user["_id"] = result.inserted_id

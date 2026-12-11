@@ -203,3 +203,28 @@ def test_an_unknown_person_is_404(world, get):
     path = "/users/nobody" if get is _by_id else "/users/username/nobody"
     assert world.call("GET", path).status_code == 404
 
+
+# ---- the join date is recorded for new accounts ---------------------------------------------
+
+
+def test_a_new_account_records_when_it_was_created():
+    import asyncio
+
+    from services import user_service
+    from tests.fake_mongo import FakeDB
+
+    db = FakeDB()
+    before = datetime.now(timezone.utc)
+    with patch("services.user_service.get_db", return_value=db):
+        user = asyncio.run(user_service.create_user("new@example.com", "newbie", "New Person", "s", "h"))
+    after = datetime.now(timezone.utc)
+
+    stored = db["users"].docs[0]
+    assert before <= stored["created_at"] <= after
+    assert stored["created_at"].tzinfo is not None
+    assert user["created_at"] == stored["created_at"]
+
+
+def test_a_new_accounts_profile_shows_its_join_date(world):
+    world.users["owner"]["created_at"] = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+    assert _by_username(world, "owner")["joined_at"].startswith("2026-12-12T10:00")
