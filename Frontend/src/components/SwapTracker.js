@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { declineReasonText } from '@/utils/declineReasons';
 import { PICKUP_TIME_PASSED } from '@/utils/pickupDeadline';
 
@@ -226,6 +227,12 @@ export function CompactSwapTracker({ swap, viewerRole, otherName }) {
       </span>
       {swap.overdue && <span className="microlabel text-ink">{PICKUP_TIME_PASSED}</span>}
       {line && <span className="text-sm text-ink-soft">{line}</span>}
+      {/* Got it and Doesn't match are on the swap in My swaps, not in the chat */}
+      {swap.next_action === 'confirm_or_decline_item' && isMyTurn(swap, viewerRole) && (
+        <Link href="/profile?tab=swap-requests" className="microlabel text-ink underline underline-offset-4">
+          Open My swaps
+        </Link>
+      )}
     </div>
   );
 }

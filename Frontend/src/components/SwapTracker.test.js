@@ -245,4 +245,21 @@ describe('CompactSwapTracker', () => {
     render(<CompactSwapTracker swap={confirm} viewerRole="buyer" otherName="Bob" />)
     expect(screen.getByTestId('swap-tracker-compact')).not.toHaveTextContent('Pickup time passed')
   })
+
+  test('points the buyer to My swaps, where Got it is, once it is their turn to confirm', () => {
+    render(<CompactSwapTracker swap={confirm} viewerRole="buyer" otherName="Alice" />)
+    const link = screen.getByRole('link', { name: 'Open My swaps' })
+    expect(link).toHaveAttribute('href', '/profile?tab=swap-requests')
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  test('the owner, waiting on the buyer, gets no link', () => {
+    render(<CompactSwapTracker swap={confirm} viewerRole="owner" otherName="Bob" />)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  test('no link while a pickup is still being agreed', () => {
+    render(<CompactSwapTracker swap={respondOwner} viewerRole="owner" otherName="Bob" />)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
 })
