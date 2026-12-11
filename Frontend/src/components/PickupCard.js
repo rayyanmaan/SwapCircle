@@ -50,6 +50,10 @@ export default function PickupCard({
   const pickup = message.pickup || {};
   const status = pickupCardStatus(message, swap);
   const canRespond = !mine && isOpenSuggestion(message, swap);
+  // The server says whether the open suggestion can still be accepted (its
+  // time hasn't passed): once it asks for something else, only Suggest
+  // another time is offered.
+  const canAccept = canRespond && (!swap?.next_action || swap.next_action === 'respond_to_pickup');
 
   return (
     <div
@@ -85,14 +89,16 @@ export default function PickupCard({
       {canRespond && (
         <div className="border-t border-line px-3 py-3">
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => onAccept?.(message)}
-              disabled={accepting}
-              className="btn-primary px-4 py-2 disabled:opacity-50"
-            >
-              {accepting ? 'Accepting...' : 'Accept'}
-            </button>
+            {canAccept && (
+              <button
+                type="button"
+                onClick={() => onAccept?.(message)}
+                disabled={accepting}
+                className="btn-primary px-4 py-2 disabled:opacity-50"
+              >
+                {accepting ? 'Accepting...' : 'Accept'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onSuggestAnother?.()}
