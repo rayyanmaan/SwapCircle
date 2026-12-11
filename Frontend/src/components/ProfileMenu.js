@@ -25,7 +25,17 @@ export const MENU_ITEMS = [
 ];
 
 const LOG_OUT = 'Log out';
-const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+// What a click can put focus on. Disabled controls can't take focus.
+const FOCUSABLE = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'summary',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable="true"]',
+].join(', ');
 const ITEM_COUNT = MENU_ITEMS.length + 1;
 
 /** "TU" for "Test User", "A" for "alice", "?" when there is no name. */
@@ -47,6 +57,7 @@ export default function ProfileMenu({ user, unreadCount = 0, onLogout, onOpen })
   const wrapperRef = useRef(null);
   const buttonRef = useRef(null);
   const itemRefs = useRef([]);
+  const refocusTimer = useRef(null);
   const menuId = useId();
 
   const unread = Number(unreadCount) || 0;
@@ -69,18 +80,26 @@ export default function ProfileMenu({ user, unreadCount = 0, onLogout, onOpen })
       setOpen(false);
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest(FOCUSABLE)) return;
-      const button = buttonRef.current;
-      button?.focus();
+      buttonRef.current?.focus();
       // The browser moves focus to the page after mousedown; take it back.
-      setTimeout(() => {
-        if (!document.activeElement || document.activeElement === document.body) button?.focus();
+      clearTimeout(refocusTimer.current);
+      refocusTimer.current = setTimeout(() => {
+        refocusTimer.current = null;
+        const button = buttonRef.current;
+        const onPage = !document.activeElement || document.activeElement === document.body;
+        if (button?.isConnected && onPage) button.focus();
       }, 0);
     };
     document.addEventListener('mousedown', onPointer);
     return () => document.removeEventListener('mousedown', onPointer);
   }, [open]);
 
+  // Don't leave a pending focus change behind when the menu goes away.
+  useEffect(() => () => clearTimeout(refocusTimer.current), []);
+
   const openAt = (index) => {
+    clearTimeout(refocusTimer.current);
+    refocusTimer.current = null;
     // On small screens the menu sits under the whole header, at full width.
     const header = buttonRef.current?.closest('header');
     if (header) setMenuTop(Math.round(header.getBoundingClientRect().bottom));

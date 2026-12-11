@@ -198,6 +198,85 @@ describe('ProfileMenu closing', () => {
     expect(button).toHaveFocus()
   })
 
+  test('a click on a disabled button outside puts focus back on the button', async () => {
+    render(
+      <>
+        <ProfileMenu user={user} onLogout={() => {}} />
+        <button type="button" disabled aria-label="Unavailable">
+          <svg data-testid="disabled-icon" />
+        </button>
+      </>
+    )
+    const button = screen.getByRole('button', { name: /account menu/i })
+    await userEvent.click(button)
+    fireEvent.mouseDown(screen.getByTestId('disabled-icon'))
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+  })
+
+  test('a click on an icon inside an enabled button outside keeps focus on that button', async () => {
+    render(
+      <>
+        <ProfileMenu user={user} onLogout={() => {}} />
+        <button type="button" aria-label="Outside">
+          <svg data-testid="enabled-icon" />
+        </button>
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: /account menu/i }))
+    await userEvent.click(screen.getByTestId('enabled-icon'))
+    expect(screen.getByRole('button', { name: 'Outside' })).toHaveFocus()
+  })
+
+  test('a click on a label outside lets focus go to its field', async () => {
+    render(
+      <>
+        <ProfileMenu user={user} onLogout={() => {}} />
+        <label htmlFor="outside-field">Search</label>
+        <input id="outside-field" />
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: /account menu/i }))
+    await userEvent.click(screen.getByText('Search'))
+    expect(screen.getByRole('textbox')).toHaveFocus()
+  })
+
+  test('the focus fallback is cancelled when the menu goes away', async () => {
+    jest.useFakeTimers()
+    try {
+      const user2 = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const { button, unmount } = setup()
+      await user2.click(button)
+      fireEvent.mouseDown(document.body)
+      const focusSpy = jest.spyOn(HTMLElement.prototype, 'focus')
+      unmount()
+      jest.runOnlyPendingTimers()
+      expect(focusSpy).not.toHaveBeenCalled()
+      focusSpy.mockRestore()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('reopening the menu cancels a pending focus fallback', async () => {
+    jest.useFakeTimers()
+    try {
+      const user2 = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const { button } = setup()
+      await user2.click(button)
+      fireEvent.mouseDown(document.body)
+      fireEvent.click(button)
+      expect(items()[0]).toHaveFocus()
+      const focusSpy = jest.spyOn(button, 'focus')
+      jest.runOnlyPendingTimers()
+      expect(focusSpy).not.toHaveBeenCalled()
+      expect(items()[0]).toHaveFocus()
+      focusSpy.mockRestore()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   test('a click inside the menu, between items, keeps it open', async () => {
     const { button } = setup()
     await userEvent.click(button)
