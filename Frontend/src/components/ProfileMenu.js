@@ -37,7 +37,7 @@ export function initialsFor(user) {
 const itemClass =
   'flex w-full items-center justify-between gap-3 px-4 py-3 text-left font-mono text-[13px] uppercase tracking-wider text-ink-soft hover:bg-paper hover:text-ink focus:bg-paper focus:text-ink focus:outline-none';
 
-export default function ProfileMenu({ user, unreadCount = 0, onLogout }) {
+export default function ProfileMenu({ user, unreadCount = 0, onLogout, onOpen }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [photoFailed, setPhotoFailed] = useState(false);
@@ -73,6 +73,7 @@ export default function ProfileMenu({ user, unreadCount = 0, onLogout }) {
     if (header) setMenuTop(Math.round(header.getBoundingClientRect().bottom));
     setActive(index);
     setOpen(true);
+    onOpen?.();
   };
 
   const close = ({ refocus = true } = {}) => {
