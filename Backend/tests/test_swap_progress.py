@@ -298,3 +298,67 @@ def test_an_overdue_pickup_says_so_in_the_conversation(world):
     assert swap["overdue"] is True
     assert _step(swap) == ("buyer", "confirm_or_decline_item")
 
+
+# ---- opening the conversation from a swap -------------------------------------------------
+
+
+def test_either_person_opens_the_same_conversation(world):
+    request_id = _approved(world)
+
+    by_owner = world.call("POST", f"/swaps/requests/{request_id}/conversation", "owner")
+    by_buyer = world.call("POST", f"/swaps/requests/{request_id}/conversation", "buyer")
+
+    assert by_owner.status_code == by_buyer.status_code == 200
+    assert by_owner.json()["id"] == by_buyer.json()["id"]
+    assert len(world.db["conversations"].docs) == 1
+
+
+def test_it_reuses_the_conversation_the_buyer_already_started(world):
+    request_id = _approved(world)
+    existing = _conversation(world)
+
+    res = world.call("POST", f"/swaps/requests/{request_id}/conversation", "owner")
+
+    assert res.json()["id"] == existing
+
+
+def test_someone_outside_the_swap_cant_open_it(world):
+    request_id = _approved(world)
+
+    res = world.call("POST", f"/swaps/requests/{request_id}/conversation", "third")
+
+    assert res.status_code == 403
+    assert world.db["conversations"].docs == []
+
+
+def test_opening_needs_a_login(world):
+    request_id = _approved(world)
+
+    assert world.call("POST", f"/swaps/requests/{request_id}/conversation").status_code == 401
+
+
+def test_an_unknown_swap_is_404(world):
+    res = world.call("POST", f"/swaps/requests/{ObjectId()}/conversation", "buyer")
+
+    assert res.status_code == 404
+
+
+def test_a_swap_whose_item_is_gone_has_no_conversation_to_open(world):
+    request_id = _approved(world)
+    world.db["items"].docs.clear()
+
+    res = world.call("POST", f"/swaps/requests/{request_id}/conversation", "buyer")
+
+    assert res.status_code == 400
+    assert world.db["conversations"].docs == []
+
+
+def test_opening_changes_nothing_about_the_swap(world):
+    request_id = _approved(world)
+    before = dict(world.swap_doc(request_id))
+    balances = dict(world.balances)
+
+    world.call("POST", f"/swaps/requests/{request_id}/conversation", "owner")
+
+    assert world.swap_doc(request_id) == before
+    assert world.balances == balances

@@ -29,6 +29,7 @@ import re
 from services import (
     activity_emails,
     auth_service,
+    conversation_service,
     credit_followup_service,
     pickup_deadline_service,
     swap_service,
@@ -1220,6 +1221,29 @@ async def get_swap_history(request: Request, background_tasks: BackgroundTasks =
             swap["reviewed_by_me"] = None if reviewed is None else swap.get("id") in reviewed
 
     return enriched_swaps
+
+
+@router.post("/requests/{request_id}/conversation", status_code=status.HTTP_200_OK)
+async def open_swap_conversation(request_id: str, request: Request):
+    """The conversation between the two people in a swap, about its item,
+    opened if there isn't one yet. Either person can open it, so the tracker
+    can take the owner to suggest or answer a pickup too."""
+    user_id = auth_service.get_user_id_from_request(request)
+    swap_request = await swap_service.get_swap_request(request_id)
+    if not swap_request:
+        raise HTTPException(status_code=404, detail="Swap request not found")
+    item_id = swap_request.get("item_id")
+    item = await storage_service.get_item(item_id) if item_id else None
+    buyer_id = swap_request.get("requester_id")
+    owner_id = _resolve_owner_id(swap_request, item)
+    if user_id not in (buyer_id, owner_id):
+        raise HTTPException(status_code=403, detail="Only the two people in a swap can open its conversation")
+    if not item or not owner_id or not buyer_id or owner_id == buyer_id:
+        raise HTTPException(status_code=400, detail="This swap has no conversation to open")
+    conversation = await conversation_service.open_conversation(
+        item_id=item.get("id") or item_id, owner_id=owner_id, buyer_id=buyer_id
+    )
+    return {"id": conversation.get("id")}
 
 
 @router.get("/requests/{request_id}/my-review", response_model=MyReviewOut)
