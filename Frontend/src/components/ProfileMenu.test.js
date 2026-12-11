@@ -174,6 +174,30 @@ describe('ProfileMenu closing', () => {
     expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus()
   })
 
+  test('a click on a blank area outside closes it and keeps focus on the button', async () => {
+    const { button } = setup()
+    await userEvent.click(button)
+    expect(items()[0]).toHaveFocus()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+  })
+
+  test('a click on plain text outside also keeps focus on the button', async () => {
+    const onLogout = jest.fn()
+    render(
+      <>
+        <ProfileMenu user={user} onLogout={onLogout} />
+        <p>Some text</p>
+      </>
+    )
+    const button = screen.getByRole('button', { name: /account menu/i })
+    await userEvent.click(button)
+    await userEvent.click(screen.getByText('Some text'))
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+  })
+
   test('a click inside the menu, between items, keeps it open', async () => {
     const { button } = setup()
     await userEvent.click(button)
@@ -236,11 +260,12 @@ describe('ProfileMenu keyboard only', () => {
     expect(items()[0]).toHaveFocus()
   })
 
-  test('only the focused item is in the tab order', async () => {
+  test('no item is in the page tab order; the arrow keys move focus', async () => {
     setup()
     await userEvent.tab()
     await userEvent.keyboard('{Enter}{ArrowDown}')
-    expect(items().map((i) => i.getAttribute('tabindex'))).toEqual(['-1', '0', '-1', '-1', '-1', '-1'])
+    expect(items().map((i) => i.getAttribute('tabindex'))).toEqual(['-1', '-1', '-1', '-1', '-1', '-1'])
+    expect(items()[1]).toHaveFocus()
   })
 
   test('Enter on a link picks it, closes the menu and returns focus', async () => {
@@ -272,5 +297,13 @@ describe('ProfileMenu on small screens', () => {
     expect(cls).toMatch(/\binset-x-0\b/)
     expect(cls).toMatch(/\bmd:absolute\b/)
     expect(cls).toMatch(/\bmd:w-64\b/)
+  })
+
+  test('on a short screen the menu stops at the bottom of the screen and scrolls', async () => {
+    const { button } = setup()
+    await userEvent.click(button)
+    const cls = menu().className
+    expect(cls).toContain('max-h-[calc(100dvh-var(--menu-top))]')
+    expect(cls).toMatch(/\boverflow-y-auto\b/)
   })
 })

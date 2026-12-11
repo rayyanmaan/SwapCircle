@@ -11,8 +11,9 @@ import { getImageUrl } from '@/utils/itemParser';
  *
  * Keyboard: Enter, Space or the arrow keys open it on an item; the arrow keys,
  * Home and End move between items; Escape closes it; Tab closes it and moves
- * on. Focus returns to the button when it closes, except after a click
- * outside, where it stays where the person clicked.
+ * on. Focus returns to the button when it closes, except after a click on
+ * something focusable outside, where it stays on what was clicked. Items are
+ * never in the page's Tab order; the arrow keys move focus between them.
  */
 
 export const MENU_ITEMS = [
@@ -24,6 +25,7 @@ export const MENU_ITEMS = [
 ];
 
 const LOG_OUT = 'Log out';
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 const ITEM_COUNT = MENU_ITEMS.length + 1;
 
 /** "TU" for "Test User", "A" for "alice", "?" when there is no name. */
@@ -57,11 +59,22 @@ export default function ProfileMenu({ user, unreadCount = 0, onLogout, onOpen })
     if (open) itemRefs.current[active]?.focus();
   }, [open, active]);
 
-  // A click outside closes it, leaving focus where the person clicked.
+  // A click outside closes it. A click on something focusable keeps focus
+  // there; a click on blank space or text puts focus back on the button, so
+  // the next Tab carries on from here instead of the top of the page.
   useEffect(() => {
     if (!open) return undefined;
     const onPointer = (event) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target)) setOpen(false);
+      if (!wrapperRef.current || wrapperRef.current.contains(event.target)) return;
+      setOpen(false);
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(FOCUSABLE)) return;
+      const button = buttonRef.current;
+      button?.focus();
+      // The browser moves focus to the page after mousedown; take it back.
+      setTimeout(() => {
+        if (!document.activeElement || document.activeElement === document.body) button?.focus();
+      }, 0);
     };
     document.addEventListener('mousedown', onPointer);
     return () => document.removeEventListener('mousedown', onPointer);
@@ -165,14 +178,14 @@ export default function ProfileMenu({ user, unreadCount = 0, onLogout, onOpen })
           aria-label="Account"
           onKeyDown={onMenuKeyDown}
           style={{ '--menu-top': `${menuTop}px` }}
-          className="fixed inset-x-0 top-(--menu-top) z-50 border-y border-line bg-surface shadow-float-sm md:absolute md:inset-x-auto md:right-0 md:top-full md:mt-2 md:w-64 md:border"
+          className="fixed inset-x-0 top-(--menu-top) z-50 max-h-[calc(100dvh-var(--menu-top))] overflow-y-auto border-y border-line bg-surface shadow-float-sm md:absolute md:inset-x-auto md:right-0 md:top-full md:mt-2 md:w-64 md:border"
         >
           {MENU_ITEMS.map((item, index) => (
             <Link
               key={item.href}
               href={item.href}
               role="menuitem"
-              tabIndex={index === active ? 0 : -1}
+              tabIndex={-1}
               ref={(el) => {
                 itemRefs.current[index] = el;
               }}
@@ -197,7 +210,7 @@ export default function ProfileMenu({ user, unreadCount = 0, onLogout, onOpen })
           <button
             type="button"
             role="menuitem"
-            tabIndex={active === ITEM_COUNT - 1 ? 0 : -1}
+            tabIndex={-1}
             ref={(el) => {
               itemRefs.current[ITEM_COUNT - 1] = el;
             }}
