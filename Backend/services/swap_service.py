@@ -5,7 +5,7 @@ Stores swap requests in MongoDB `swap_requests` collection with support for asyn
 
 from typing import Dict, Any, List, Optional
 from bson import ObjectId
-from datetime import datetime
+from datetime import datetime, timezone
 from database.connection import get_db
 from models.swap_request_model import ACTIVE_SWAP_STATUSES, ENDED_SWAP_STATUSES
 
@@ -49,12 +49,21 @@ def _completed_by(user_id: str) -> Dict[str, Any]:
 
 
 def _completed_order(swap: Dict[str, Any]) -> tuple:
-    """Newest completed first. completed_at is an ISO string on new swaps but
-    may be a datetime, or missing, on older ones."""
+    """Newest completed first, by the actual moment. completed_at is an ISO
+    string on new swaps but may be a datetime, carry a UTC offset, or be
+    missing on older ones. A time without an offset is the server's local
+    time (it is written with datetime.now()). Unreadable times sort last."""
     when = swap.get("completed_at") or swap.get("updated_at") or swap.get("created_at")
+    if isinstance(when, str):
+        try:
+            when = datetime.fromisoformat(when.strip().replace("Z", "+00:00"))
+        except ValueError:
+            when = None
     if isinstance(when, datetime):
-        when = when.isoformat()
-    return (str(when or ""), str(swap.get("_id") or swap.get("id") or ""))
+        moment = when.astimezone(timezone.utc).timestamp()
+    else:
+        moment = float("-inf")
+    return (moment, str(swap.get("_id") or swap.get("id") or ""))
 
 
 async def count_completed_swaps(user_id: str) -> int:

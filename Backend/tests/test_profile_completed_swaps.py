@@ -306,3 +306,24 @@ def test_the_list_is_the_same_whatever_case_the_id_is_written_in(world):
 
     assert [(e["id"], e["role"]) for e in entries] == [(gave, "gave"), (got, "got")]
 
+
+# ---- timestamps with offsets ------------------------------------------------------------
+
+
+def test_the_list_sorts_by_the_actual_moment_not_the_text(world):
+    older = _stored_swap(world, completed_at="2027-01-02T10:00:00+02:00")  # 08:00 UTC
+    newer = _stored_swap(world, completed_at="2027-01-02T09:00:00+00:00")
+    newest = _stored_swap(world, completed_at="2027-01-02T09:30:00Z")
+
+    entries = _history(world, "owner").json()
+
+    assert [e["id"] for e in entries] == [newest, newer, older]
+    # The timestamp is returned as stored, so the month reads as written.
+    assert entries[2]["completed_at"] == "2027-01-02T10:00:00+02:00"
+
+
+def test_an_unreadable_timestamp_sorts_last_without_breaking_the_list(world):
+    good = _stored_swap(world, completed_at="2026-10-01T10:00:00")
+    bad = _stored_swap(world, completed_at="sometime")
+
+    assert [e["id"] for e in _history(world, "owner").json()] == [good, bad]
