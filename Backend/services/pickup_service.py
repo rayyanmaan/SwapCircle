@@ -19,7 +19,13 @@ from typing import Any, Dict, Optional, Tuple
 from config_defaults.pickup_spots import pickup_spots_for
 from database import connection
 from models.swap_request_model import SwapRequestStatus
-from services import activity_emails, conversation_service, pickup_deadline_service, swap_service
+from services import (
+    activity_emails,
+    conversation_service,
+    pickup_deadline_service,
+    swap_progress,
+    swap_service,
+)
 from services.pickup_deadline_service import (
     LATEST_PICKUP_AFTER_APPROVAL,
     parse_time,
@@ -112,6 +118,9 @@ def swap_summary(swap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return {
         "id": swap.get("id"),
         "status": swap.get("status"),
+        # The tracker at the top of the conversation
+        "overdue": pickup_deadline_service.is_overdue(swap),
+        **swap_progress.next_step(swap),
         "approved_at": swap.get("approved_at"),
         "pickup_by": swap.get("pickup_by"),
         "pickup_time": swap.get("pickup_time"),

@@ -36,6 +36,7 @@ from services import (
     credit_service,
     notification_service,
     rating_service,
+    swap_progress,
 )
 from models.rating_model import MyReviewOut
 from routes.rating_routes import review_out
@@ -162,9 +163,14 @@ async def _run_pickup_deadlines_lazily(background_tasks: Optional[BackgroundTask
         print(f"WARNING: pickup deadline check failed: {exc}")
 
 
-def _with_deadline(swap: dict) -> dict:
-    """Add whether the swap's accepted pickup has passed (see the deadline rule)."""
-    return {**swap, "overdue": pickup_deadline_service.is_overdue(swap)}
+def _with_deadline(swap: dict, owner_id: Optional[str] = None) -> dict:
+    """Add whether the swap's accepted pickup has passed (see the deadline
+    rule), and who acts next (next_actor, next_action) for the tracker."""
+    return {
+        **swap,
+        "overdue": pickup_deadline_service.is_overdue(swap),
+        **swap_progress.next_step(swap, owner_id),
+    }
 
 
 @router.post("/items/{item_id}/request", status_code=status.HTTP_200_OK)
@@ -1144,7 +1150,7 @@ async def get_swap_requests(request: Request, background_tasks: BackgroundTasks 
         item = await storage_service.get_item(req.get("item_id"))
         requester = await get_user_by_id(req.get("requester_id"))
         enriched_owner_requests.append(
-            {**_with_deadline(req), "item": item, "requester": _public_user(requester)}
+            {**_with_deadline(req, user_id), "item": item, "requester": _public_user(requester)}
         )
 
     enriched_requester_requests = []
@@ -1153,7 +1159,7 @@ async def get_swap_requests(request: Request, background_tasks: BackgroundTasks 
         owner_id = _resolve_owner_id(req, item)
         owner = await get_user_by_id(owner_id) if owner_id else None
         enriched_requester_requests.append(
-            {**_with_deadline(req), "item": item, "owner": _public_user(owner)}
+            {**_with_deadline(req, owner_id), "item": item, "owner": _public_user(owner)}
         )
 
     return {
@@ -1180,7 +1186,7 @@ async def get_swap_history(request: Request, background_tasks: BackgroundTasks =
 
         enriched_swaps.append(
             {
-                **_with_deadline(swap),
+                **_with_deadline(swap, item_owner_id),
                 # Keep owner_id visible even if the item has since been deleted
                 "owner_id": item_owner_id,
                 "item": item,
