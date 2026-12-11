@@ -613,7 +613,8 @@ export default function SwapRequests() {
                         )}
 
                       {/* Got it and Doesn't match stay open before a pickup is agreed
-                          (the tracker shows them once it is the buyer's turn) */}
+                          (the tracker shows them once it is the buyer's turn). Secondary
+                          style so the tracker's next step is the one primary button. */}
                       {request.status === 'approved' &&
                         request.next_action !== 'confirm_or_decline_item' && (
                         <div className="mt-4 flex gap-3">
@@ -622,7 +623,7 @@ export default function SwapRequests() {
                               e.stopPropagation();
                               setConfirmingRequest(request);
                             }}
-                            className="btn-primary px-6 py-2"
+                            className="btn-secondary px-6 py-2"
                           >
                             Got it
                           </button>

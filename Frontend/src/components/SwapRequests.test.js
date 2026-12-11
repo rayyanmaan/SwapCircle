@@ -642,6 +642,17 @@ describe('SwapRequests progress tracker', () => {
     expect(screen.getAllByRole('button', { name: "Doesn't match" })).toHaveLength(1)
   })
 
+  test('before a pickup is agreed the tracker holds the only primary button', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, next_actor: 'either', next_action: 'suggest_pickup' })],
+    })
+
+    expect(screen.getByRole('button', { name: 'Suggest pickup' })).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Got it' })).not.toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Got it' })).toHaveClass('btn-secondary')
+  })
+
   test('once a pickup is agreed, Got it sits under the line, once, with the same API call', async () => {
     const itemsAPI = await renderWith({
       as_owner: [],
