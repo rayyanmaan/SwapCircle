@@ -44,13 +44,22 @@
   --shadow-float-sm: 0 10px 26px -10px rgba(20, 20, 20, 0.12);
 }
 
+/* Athena's "!" is drawn hollow; headings take a solid "!" from Aileron instead */
+@font-face {
+  font-family: "Athena Exclam";
+  src: url("/fonts/Aileron-SemiBold.otf") format("opentype");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0021;
+}
+
 /* Fonts (variables set by next/font in layout.js) — inline so external vars resolve */
 @theme inline {
-  --font-display: var(--font-athena), ui-serif, Georgia, serif;
+  --font-display: "Athena Exclam", var(--font-athena), ui-serif, Georgia, serif;
   --font-sans: var(--font-aileron), ui-sans-serif, system-ui, sans-serif;
   /* "mono" role → Aileron (airy all-caps UI chrome), no longer monospace */
   --font-mono: var(--font-aileron), ui-sans-serif, system-ui, sans-serif;
-  --font-serif: var(--font-athena), ui-serif, Georgia, serif;
+  --font-serif: "Athena Exclam", var(--font-athena), ui-serif, Georgia, serif;
   --font-fraunces: var(--font-fraunces), ui-serif, Georgia, serif;
 }
 

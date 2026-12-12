@@ -35,8 +35,8 @@ const fraunces = Fraunces({
 });
 
 export const metadata = {
-  title: "SwapCircle - College Student Clothes Swap Platform",
-  description: "Swap your clothes with other college students. Buy for less, pay no seller fees, keep fashion circular.",
+  title: "SwapCircle | Campus Clothes Swap",
+  description: "List your clothes, earn credits, and swap with other students on campus.",
 };
 
 export default function RootLayout({ children }) {
