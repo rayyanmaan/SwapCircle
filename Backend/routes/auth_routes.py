@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, status, Request, Response, Cookie
 from fastapi.responses import JSONResponse
 from models.user_model import UserCreate, UserOut, Login, AuthResponse
-from services import user_service, auth_service
+from services import user_service, auth_service, swap_service
 from services.email_dispatch import send_verification_email, send_password_reset_email
 from typing import Dict, Optional
 from pydantic import BaseModel
@@ -228,6 +228,8 @@ async def me(request: Request) -> Dict:
         "facebook_url": user.get("facebook_url"),
         "twitter_handle": user.get("twitter_handle"),
         "linkedin_url": user.get("linkedin_url"),
+        # Credit hold: credits taken for pending/approved requests, not yet paid out
+        "held_credits": await swap_service.get_held_credits(user["id"]),
     }
 
 

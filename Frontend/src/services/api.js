@@ -949,6 +949,15 @@ export const itemsAPI = {
       method: 'GET',
     });
   },
+
+  /**
+   * Buyer confirms they have the item ("Got it"). Pays the owner the held credits.
+   */
+  async confirmSwap(requestId) {
+    return apiRequest(`/swaps/requests/${requestId}/confirm`, {
+      method: 'POST',
+    });
+  },
 };
 
 /**

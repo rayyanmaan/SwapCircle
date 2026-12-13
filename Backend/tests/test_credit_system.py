@@ -185,8 +185,8 @@ class TestCreditRefundOnCancellation:
                     return_value=[pending_request],
                 ):
                     with patch(
-                        "routes.swap_routes.swap_service" ".update_swap_request",
-                        return_value=None,
+                        "routes.swap_routes.swap_service" ".transition_swap_request",
+                        return_value={"id": "req123", "status": "updated"},
                     ):
                         with patch(
                             "routes.swap_routes" ".credit_service.refund_credits",
@@ -247,8 +247,8 @@ class TestCreditRefundOnRejection:
                     return_value=mock_swap_request,
                 ):
                     with patch(
-                        "routes.swap_routes.swap_service" ".update_swap_request",
-                        return_value=None,
+                        "routes.swap_routes.swap_service" ".transition_swap_request",
+                        return_value={"id": "req123", "status": "updated"},
                     ):
                         with patch(
                             "routes.swap_routes" ".credit_service.refund_credits",

@@ -5,9 +5,17 @@ Routes match the frontend API expectations:
 - POST /swaps/items/{item_id}/requests/{request_id}/approve - Approve a swap request
 - POST /swaps/items/{item_id}/requests/{request_id}/reject - Reject a swap request
 - POST /swaps/items/{item_id}/cancel - Cancel a swap request (requester cancels their own request)
+- POST /swaps/requests/{request_id}/confirm - Buyer confirms pickup ("Got it"); pays the owner
 - GET /swaps/requests - Get swap requests for authenticated user
-- GET /swaps/history - Get swap history (approved swaps) for authenticated user
+- GET /swaps/history - Get swap history (ended swaps) for authenticated user
+
+Credit hold: the buyer's credits are taken when they request and held until
+they confirm they have the item. Approving no longer pays the owner; the
+owner is paid by the confirm endpoint.
 """
+
+from datetime import datetime
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request, status
 import re
@@ -26,8 +34,34 @@ from utils.constants import (
     TRANSACTION_TYPE_CREDIT_ADD,
 )
 from config_defaults.credit_config import get_tier, UNLIMITED
+from models.swap_request_model import SwapRequestStatus
 
 router = APIRouter(prefix="/swaps", tags=["swaps"])
+
+
+def format_credits(amount) -> str:
+    """Show whole credit amounts without a trailing .0 (3.0 -> "3")."""
+    try:
+        value = float(amount)
+    except (TypeError, ValueError):
+        return str(amount)
+    return str(int(value)) if value.is_integer() else f"{value:g}"
+
+
+def _public_user(user: Optional[dict]) -> Optional[dict]:
+    """The small, public slice of a user that swap listings show."""
+    if not user:
+        return None
+    return {
+        "id": user.get("id"),
+        "username": user.get("username") or "Unknown",
+        "full_name": user.get("full_name"),
+    }
+
+
+def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]:
+    """The owner stored on the request, falling back to the item's owner."""
+    return swap_request.get("owner_id") or (item.get("owner_id") if item else None)
 
 
 @router.post("/items/{item_id}/request", status_code=status.HTTP_200_OK)
@@ -142,7 +176,10 @@ async def request_swap(item_id: str, request: Request):
     # Create swap request; if anything fails, refund the held credits
     try:
         swap_request = await swap_service.create_swap_request(
-            item_id=item_id, requester_id=user_id, credits_required=credits_required
+            item_id=item_id,
+            requester_id=user_id,
+            credits_required=credits_required,
+            owner_id=item_owner_id,
         )
     except Exception:
         try:
@@ -228,25 +265,23 @@ async def approve_swap(item_id: str, request_id: str, request: Request):
         )
 
     requester_id = swap_request.get("requester_id")
-    credits_required = swap_request.get("credits_required", 1.0)
 
-    # Requester already paid when making request, now transfer to owner
-    await credit_service.add_credits(
-        user_id=item_owner_id,
-        amount=credits_required,
-        transaction_type=TRANSACTION_TYPE_SWAP_CREDIT,
-        description=f"Credits received from approved swap of item: {it.get('title')}",
+    # Credit hold: approving means "waiting for pickup". The owner is not paid
+    # here and the item stays pending; the buyer's credits stay on hold until
+    # they confirm with Got it (see confirm_swap).
+    approved = await swap_service.transition_swap_request(
+        request_id,
+        SwapRequestStatus.PENDING.value,
+        SwapRequestStatus.APPROVED.value,
+        {"approved_at": datetime.now().isoformat()},
     )
-
-    # Update swap request status to approved
-    await swap_service.update_swap_request(request_id, "approved")
+    if not approved:
+        raise HTTPException(
+            status_code=400, detail="Swap request is not pending any more"
+        )
 
     # Cancel other pending requests for this item
     await swap_service.cancel_other_pending_requests(item_id, request_id)
-
-    # Mark item as swapped/locked
-    it["status"] = "swapped"
-    await storage_service.upsert_item(it)
 
     # Create notification for the requester
     owner = await get_user_by_id(item_owner_id)
@@ -266,7 +301,7 @@ async def approve_swap(item_id: str, request_id: str, request: Request):
 
     return {
         "status": "approved",
-        "message": f"Swap request approved. {credits_required} credits transferred.",
+        "message": "Swap request approved. Waiting for the buyer to confirm pickup.",
         "request_id": request_id,
         "item_id": item_id,
     }
@@ -309,16 +344,34 @@ async def reject_swap(item_id: str, request_id: str, request: Request):
     requester_id = swap_request.get("requester_id")
     credits_required = swap_request.get("credits_required", 1.0)
 
-    # Refund the credits that were held when request was made
-    await credit_service.refund_credits(
-        user_id=requester_id,
-        amount=credits_required,
-        transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
-        description=f"Credits refunded for rejected swap request of item: {it.get('title')}",
+    # Guarded status change first, so a reject racing a cancel can only
+    # refund once.
+    rejected = await swap_service.transition_swap_request(
+        request_id, SwapRequestStatus.PENDING.value, SwapRequestStatus.REJECTED.value
     )
+    if not rejected:
+        raise HTTPException(
+            status_code=400, detail="Swap request is not pending any more"
+        )
 
-    # Update swap request status to rejected
-    await swap_service.update_swap_request(request_id, "rejected")
+    # Refund the credits that were held when request was made
+    try:
+        await credit_service.refund_credits(
+            user_id=requester_id,
+            amount=credits_required,
+            transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
+            description=f"Credits refunded for rejected swap request of item: {it.get('title')}",
+        )
+    except Exception as exc:
+        # Refund failed: put the request back to pending so it can be retried.
+        await swap_service.transition_swap_request(
+            request_id,
+            SwapRequestStatus.REJECTED.value,
+            SwapRequestStatus.PENDING.value,
+        )
+        raise HTTPException(
+            status_code=500, detail="Could not refund the credits. Please try again."
+        ) from exc
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)
@@ -386,15 +439,35 @@ async def cancel_swap(item_id: str, request: Request):
     # Refund credits to requester since they're cancelling
     credits_required = swap_request.get("credits_required", 1.0)
 
-    # Refund the credits that were held when request was made
-    await credit_service.refund_credits(
-        user_id=user_id,
-        amount=credits_required,
-        description=f"Credits refunded for cancelled swap request of item: {it.get('title')}",
+    # Guarded status change first, so a cancel racing a reject or approve can
+    # only refund once (and never refunds an approved swap).
+    cancelled = await swap_service.transition_swap_request(
+        swap_request.get("id"),
+        SwapRequestStatus.PENDING.value,
+        SwapRequestStatus.CANCELLED.value,
     )
+    if not cancelled:
+        raise HTTPException(
+            status_code=400, detail="Swap request is not pending any more"
+        )
 
-    # Update swap request status to cancelled
-    await swap_service.update_swap_request(swap_request.get("id"), "cancelled")
+    # Refund the credits that were held when request was made
+    try:
+        await credit_service.refund_credits(
+            user_id=user_id,
+            amount=credits_required,
+            description=f"Credits refunded for cancelled swap request of item: {it.get('title')}",
+        )
+    except Exception as exc:
+        # Refund failed: put the request back to pending so it can be retried.
+        await swap_service.transition_swap_request(
+            swap_request.get("id"),
+            SwapRequestStatus.CANCELLED.value,
+            SwapRequestStatus.PENDING.value,
+        )
+        raise HTTPException(
+            status_code=500, detail="Could not refund the credits. Please try again."
+        ) from exc
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)
@@ -430,6 +503,114 @@ async def cancel_swap(item_id: str, request: Request):
     }
 
 
+@router.post("/requests/{request_id}/confirm", status_code=status.HTTP_200_OK)
+async def confirm_swap(request_id: str, request: Request):
+    """Buyer confirms they have the item ("Got it").
+
+    Pays the owner the held credits, marks the request completed and the item
+    swapped. The status change is a guarded update (approved -> completed), and
+    the owner is paid only if that update changed the request, so confirming
+    twice can never pay twice.
+    """
+    user_id = auth_service.get_user_id_from_request(request)
+
+    swap_request = await swap_service.get_swap_request(request_id)
+    if not swap_request:
+        raise HTTPException(status_code=404, detail="swap request not found")
+
+    if swap_request.get("requester_id") != user_id:
+        raise HTTPException(
+            status_code=403, detail="Only the buyer can confirm this swap"
+        )
+
+    if swap_request.get("status") != SwapRequestStatus.APPROVED.value:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Swap request is not approved (current status: {swap_request.get('status')})",
+        )
+
+    item_id = swap_request.get("item_id")
+    it = await storage_service.get_item(item_id) if item_id else None
+    owner_id = _resolve_owner_id(swap_request, it)
+    if not owner_id:
+        raise HTTPException(status_code=400, detail="Could not find the item owner")
+
+    completed = await swap_service.transition_swap_request(
+        request_id,
+        SwapRequestStatus.APPROVED.value,
+        SwapRequestStatus.COMPLETED.value,
+        {"completed_at": datetime.now().isoformat()},
+    )
+    if not completed:
+        # Another call (a second tap, or a decline) changed it first.
+        raise HTTPException(status_code=400, detail="Swap request is not approved")
+
+    credits_required = swap_request.get("credits_required", 1.0)
+    item_title = (it or {}).get("title", "Unknown Item")
+
+    async def _reopen_request():
+        """Put the request back to approved so the buyer can tap Got it again."""
+        await swap_service.transition_swap_request(
+            request_id,
+            SwapRequestStatus.COMPLETED.value,
+            SwapRequestStatus.APPROVED.value,
+            {"completed_at": None},
+        )
+
+    # The owner is paid last, so a failure in any earlier step can be undone
+    # before any credits move, and the buyer can simply try again.
+    if it:
+        try:
+            await storage_service.upsert_item({**it, "status": "swapped"})
+        except Exception as exc:
+            await _reopen_request()
+            raise HTTPException(
+                status_code=500, detail="Could not complete the swap. Please try again."
+            ) from exc
+
+    try:
+        await credit_service.add_credits(
+            user_id=owner_id,
+            amount=credits_required,
+            transaction_type=TRANSACTION_TYPE_SWAP_CREDIT,
+            description=f"Credits received from completed swap of item: {item_title}",
+        )
+    except Exception as exc:
+        # Payment failed: undo the item and the request so nothing is half done.
+        if it:
+            await storage_service.upsert_item({**it, "status": "pending"})
+        await _reopen_request()
+        raise HTTPException(
+            status_code=500, detail="Could not complete the swap. Please try again."
+        ) from exc
+
+    # The swap is done and paid; a failed notification must not report an error.
+    try:
+        buyer = await get_user_by_id(user_id)
+        await notification_service.create_notification(
+            user_id=owner_id,
+            event_type="swap_completed",
+            request_id=request_id,
+            item_id=item_id,
+            message=f"You received {format_credits(credits_required)} credits for {item_title}.",
+            metadata={
+                "item_title": item_title,
+                "other_user_id": user_id,
+                "other_user_name": (buyer or {}).get("username", "Someone"),
+                "status": SwapRequestStatus.COMPLETED.value,
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} completed but owner notification failed: {exc}")
+
+    return {
+        "status": SwapRequestStatus.COMPLETED.value,
+        "message": "Swap complete.",
+        "request_id": request_id,
+        "item_id": item_id,
+    }
+
+
 @router.get("/requests", status_code=status.HTTP_200_OK)
 async def get_swap_requests(request: Request):
     """Get swap requests for the authenticated user.
@@ -439,8 +620,8 @@ async def get_swap_requests(request: Request):
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
 
-    # Get requests as owner (pending requests for items I own)
-    owner_requests = await swap_service.get_pending_requests_for_owner(user_id)
+    # Requests on my items that are still in progress (pending or approved)
+    owner_requests = await swap_service.get_requests_for_owner(user_id)
 
     # Get requests as requester (requests I made)
     requester_requests = await swap_service.get_requests_for_requester(user_id)
@@ -451,66 +632,45 @@ async def get_swap_requests(request: Request):
         item = await storage_service.get_item(req.get("item_id"))
         requester = await get_user_by_id(req.get("requester_id"))
         enriched_owner_requests.append(
-            {
-                **req,
-                "item": item,
-                "requester": (
-                    {
-                        "id": requester.get("id") if requester else None,
-                        "username": (
-                            requester.get("username") if requester else "Unknown"
-                        ),
-                        "full_name": requester.get("full_name") if requester else None,
-                    }
-                    if requester
-                    else None
-                ),
-            }
+            {**req, "item": item, "requester": _public_user(requester)}
         )
 
     enriched_requester_requests = []
     for req in requester_requests:
         item = await storage_service.get_item(req.get("item_id"))
-        enriched_requester_requests.append({**req, "item": item})
+        owner_id = _resolve_owner_id(req, item)
+        owner = await get_user_by_id(owner_id) if owner_id else None
+        enriched_requester_requests.append(
+            {**req, "item": item, "owner": _public_user(owner)}
+        )
 
     return {
-        "as_owner": enriched_owner_requests,  # Pending requests for my items
+        "as_owner": enriched_owner_requests,  # Pending and approved requests on my items
         "as_requester": enriched_requester_requests,  # Requests I made
     }
 
 
 @router.get("/history", status_code=status.HTTP_200_OK)
 async def get_swap_history(request: Request):
-    """Get swap history (approved swaps) for the authenticated user."""
-    # Require authentication
+    """Get swap history for the authenticated user: swaps that have ended."""
     user_id = auth_service.get_user_id_from_request(request)
 
-    # Get approved swaps where user is owner or requester
-    approved_swaps = await swap_service.get_approved_swaps_for_user(user_id)
+    ended_swaps = await swap_service.get_ended_swaps_for_user(user_id)
 
-    # Enrich swaps with item and user information
     enriched_swaps = []
-    for swap in approved_swaps:
+    for swap in ended_swaps:
         item = await storage_service.get_item(swap.get("item_id"))
         requester = await get_user_by_id(swap.get("requester_id"))
-        item_owner_id = item.get("owner_id") if item else None
+        item_owner_id = _resolve_owner_id(swap, item)
         owner_user = await get_user_by_id(item_owner_id) if item_owner_id else None
 
         enriched_swaps.append(
             {
                 **swap,
+                # Keep owner_id visible even if the item has since been deleted
+                "owner_id": item_owner_id,
                 "item": item,
-                "requester": (
-                    {
-                        "id": requester.get("id") if requester else None,
-                        "username": (
-                            requester.get("username") if requester else "Unknown"
-                        ),
-                        "full_name": requester.get("full_name") if requester else None,
-                    }
-                    if requester
-                    else None
-                ),
+                "requester": _public_user(requester),
                 "owner": (
                     {
                         "id": item_owner_id,

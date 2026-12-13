@@ -179,10 +179,10 @@ class TestApproveSwap:
                             with patch(
                                 "routes.swap_routes.credit_service.add_credits",
                                 return_value=12.0,
-                            ):
+                            ) as mock_add_credits:
                                 with patch(
-                                    "routes.swap_routes.swap_service.update_swap_request",
-                                    return_value=None,
+                                    "routes.swap_routes.swap_service.transition_swap_request",
+                                    return_value={"id": "req123", "status": "updated"},
                                 ):
                                     with patch(
                                         "routes.swap_routes.swap_service.cancel_other_pending_requests",
@@ -191,7 +191,7 @@ class TestApproveSwap:
                                         with patch(
                                             "routes.swap_routes.storage_service.upsert_item",
                                             return_value=None,
-                                        ):
+                                        ) as mock_upsert:
                                             with patch(
                                                 "routes.swap_routes.notification_service.create_notification",
                                                 return_value=None,
@@ -205,6 +205,10 @@ class TestApproveSwap:
                                                 assert response.status_code == 200
                                                 data = response.json()
                                                 assert data["status"] == "approved"
+                                                # Credit hold: approving no longer pays the
+                                                # owner or marks the item swapped.
+                                                mock_add_credits.assert_not_called()
+                                                mock_upsert.assert_not_called()
 
     def test_approve_swap_not_owner(
         self, client, mock_user2, mock_item, mock_swap_request, mock_token
@@ -294,8 +298,8 @@ class TestRejectSwap:
                     return_value=mock_swap_request,
                 ):
                     with patch(
-                        "routes.swap_routes.swap_service.update_swap_request",
-                        return_value=None,
+                        "routes.swap_routes.swap_service.transition_swap_request",
+                        return_value={"id": "req123", "status": "updated"},
                     ):
                         with patch(
                             "routes.swap_routes.swap_service.get_pending_requests_for_item",
@@ -364,8 +368,8 @@ class TestCancelSwap:
                     return_value=[mock_swap_request],
                 ):
                     with patch(
-                        "routes.swap_routes.swap_service.update_swap_request",
-                        return_value=None,
+                        "routes.swap_routes.swap_service.transition_swap_request",
+                        return_value={"id": "req123", "status": "updated"},
                     ):
                         with patch(
                             "routes.swap_routes.swap_service.get_pending_requests_for_item",
@@ -426,7 +430,7 @@ class TestGetSwapRequests:
             return_value=mock_user["id"],
         ):
             with patch(
-                "routes.swap_routes.swap_service.get_pending_requests_for_owner",
+                "routes.swap_routes.swap_service.get_requests_for_owner",
                 return_value=[mock_swap_request],
             ):
                 with patch(
@@ -469,7 +473,7 @@ class TestGetSwapHistory:
             return_value=mock_user["id"],
         ):
             with patch(
-                "routes.swap_routes.swap_service.get_approved_swaps_for_user",
+                "routes.swap_routes.swap_service.get_ended_swaps_for_user",
                 return_value=[approved_swap],
             ):
                 with patch(

@@ -161,20 +161,20 @@ def mock_swap_service():
     """Mock swap_service functions."""
     with patch("services.swap_service.create_swap_request") as mock_create:
         with patch("services.swap_service.get_swap_request") as mock_get:
-            with patch("services.swap_service.update_swap_request") as mock_update:
+            with patch("services.swap_service.transition_swap_request") as mock_update:
                 with patch("services.swap_service.get_requests_for_requester") as mock_get_requester:
-                    with patch("services.swap_service.get_pending_requests_for_owner") as mock_get_owner:
+                    with patch("services.swap_service.get_requests_for_owner") as mock_get_owner:
                         with patch("services.swap_service.get_pending_requests_for_item") as mock_get_item:
-                            with patch("services.swap_service.get_approved_swaps_for_user") as mock_get_approved:
+                            with patch("services.swap_service.get_ended_swaps_for_user") as mock_get_approved:
                                 with patch("services.swap_service.cancel_other_pending_requests") as mock_cancel:
                                     yield {
                                         "create_swap_request": mock_create,
                                         "get_swap_request": mock_get,
-                                        "update_swap_request": mock_update,
+                                        "transition_swap_request": mock_update,
                                         "get_requests_for_requester": mock_get_requester,
-                                        "get_pending_requests_for_owner": mock_get_owner,
+                                        "get_requests_for_owner": mock_get_owner,
                                         "get_pending_requests_for_item": mock_get_item,
-                                        "get_approved_swaps_for_user": mock_get_approved,
+                                        "get_ended_swaps_for_user": mock_get_approved,
                                         "cancel_other_pending_requests": mock_cancel
                                     }
 
