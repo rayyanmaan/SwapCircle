@@ -60,6 +60,13 @@ Because there is no payment processor to reconcile against, the app's own credit
 | Testing | pytest and pytest-asyncio (backend); Jest, React Testing Library and MSW (frontend) |
 | CI and tooling | GitHub Actions on Python 3.10–3.12, Docker Compose, ESLint |
 
+## Diagrams
+
+Live on GitHub Pages: **[rayyanmaan.github.io/SwapCircle](https://rayyanmaan.github.io/SwapCircle/)**
+
+- [Database schema](https://rayyanmaan.github.io/SwapCircle/database-schema.html): how the 12 MongoDB collections link together, plus every field, key and index in each one
+- [Flow diagrams](https://rayyanmaan.github.io/SwapCircle/flow-diagrams.html): system overview, swap lifecycle, one swap from request to payout, where credits come from and go, sign-up and sign-in, and the 15-minute scheduled job
+
 ## Getting started
 
 ### Prerequisites
