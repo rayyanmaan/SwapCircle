@@ -19,10 +19,11 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 import re
 
 from services import (
+    activity_emails,
     auth_service,
     swap_service,
     storage_service,
@@ -96,7 +97,7 @@ def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]
 
 
 @router.post("/items/{item_id}/request", status_code=status.HTTP_200_OK)
-async def request_swap(item_id: str, request: Request):
+async def request_swap(item_id: str, request: Request, background_tasks: BackgroundTasks):
     """Create a swap request for an item. Users cannot swap their own items.
     The owner must approve the request before credits are transferred.
     """
@@ -242,21 +243,34 @@ async def request_swap(item_id: str, request: Request):
         await storage_service.upsert_item(it)
         raise
 
-    # Create notification for the item owner
-    requester = await get_user_by_id(user_id)
-    requester_name = requester.get("username", "Someone") if requester else "Someone"
-    await notification_service.create_notification(
-        user_id=item_owner_id,
-        event_type="new_request",
-        request_id=swap_request["id"],
-        item_id=item_id,
-        metadata={
-            "item_title": it.get("title", "Unknown Item"),
-            "other_user_id": user_id,
-            "other_user_name": requester_name,
-            "status": "pending",
-        },
+    # Email the owner after the response, so email never slows or fails the request
+    background_tasks.add_task(
+        activity_emails.send_new_request_email,
+        owner_id=item_owner_id,
+        buyer_id=user_id,
+        item_title=it.get("title") or "your item",
+        credits=credits_required,
     )
+
+    # Create notification for the item owner. The request is already made and
+    # its credits held, so a failed notification must not report an error.
+    try:
+        requester = await get_user_by_id(user_id)
+        requester_name = requester.get("username", "Someone") if requester else "Someone"
+        await notification_service.create_notification(
+            user_id=item_owner_id,
+            event_type="new_request",
+            request_id=swap_request["id"],
+            item_id=item_id,
+            metadata={
+                "item_title": it.get("title", "Unknown Item"),
+                "other_user_id": user_id,
+                "other_user_name": requester_name,
+                "status": "pending",
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap request {swap_request['id']} created but owner notification failed: {exc}")
 
     return {
         "status": "requested",

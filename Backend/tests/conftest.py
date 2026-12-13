@@ -7,6 +7,13 @@ from typing import Dict, Any
 from main import app
 
 
+@pytest.fixture(autouse=True)
+def activity_email_mock():
+    """Activity emails never go out in tests: dispatch_email is always a mock."""
+    with patch("services.activity_emails.dispatch_email", MagicMock(return_value={})) as mock:
+        yield mock
+
+
 @pytest.fixture
 def client():
     """Create a test client for the FastAPI app."""

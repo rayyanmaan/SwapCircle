@@ -16,10 +16,10 @@ Only the conversation's owner and buyer can read or write it; anyone else gets
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 
-from services import auth_service, conversation_service, storage_service
+from services import activity_emails, auth_service, conversation_service, storage_service
 from services.conversation_service import MESSAGE_MAX_LENGTH
 from services.user_service import get_user_by_id
 
@@ -182,11 +182,16 @@ async def get_messages(
 
 
 @router.post("/{conversation_id}/messages", status_code=status.HTTP_201_CREATED)
-async def send_message(conversation_id: str, body: SendMessageRequest, request: Request):
+async def send_message(
+    conversation_id: str,
+    body: SendMessageRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+):
     user_id = auth_service.get_user_id_from_request(request)
     conversation = await _member_conversation_or_404(conversation_id, user_id)
     try:
-        return await conversation_service.send_message(
+        message, created = await conversation_service.send_message(
             conversation, user_id, body.body, client_message_id=body.client_message_id
         )
     except Exception as exc:
@@ -194,6 +199,24 @@ async def send_message(conversation_id: str, body: SendMessageRequest, request: 
             status_code=500,
             detail="Your message may not have been sent. Please try again.",
         ) from exc
+
+    # Email the other person (at most once an hour per conversation), after
+    # the response, so email never slows or fails sending. A retry of a
+    # message that was already stored doesn't email again.
+    if created:
+        try:
+            item = await storage_service.get_item(conversation.get("item_id"))
+        except Exception:
+            item = None
+        background_tasks.add_task(
+            activity_emails.send_new_message_email,
+            conversation_id=conversation["id"],
+            recipient_id=conversation_service.other_member_id(conversation, user_id),
+            sender_id=user_id,
+            item_title=(item or {}).get("title") or "an item",
+            message_body=message["body"],
+        )
+    return message
 
 
 @router.post("/{conversation_id}/read", status_code=status.HTTP_200_OK)

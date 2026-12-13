@@ -14,7 +14,7 @@ of message later (for example "pickup_proposal").
 """
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pymongo
 from bson import ObjectId
@@ -97,6 +97,7 @@ async def open_conversation(item_id: str, owner_id: str, buyer_id: str) -> Dict[
                     "last_message_preview": "",
                     "unread": {},
                     "read_at": {},
+                    "last_emailed_at": {},
                 }
             },
             upsert=True,
@@ -215,8 +216,11 @@ async def send_message(
     sender_id: str,
     body: str,
     client_message_id: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], bool]:
     """Store a text message, then bring the inbox fields up to date.
+
+    Returns (message, created): created is False when this was a retry of a
+    message that was already stored.
 
     With a client_message_id, sending the same message again (a retry after an
     error) returns the stored message instead of storing it twice, and still
@@ -225,6 +229,7 @@ async def send_message(
     """
     col = get_db()["messages"]
     message: Optional[Dict[str, Any]] = None
+    created = False
     if client_message_id:
         message = await col.find_one(
             {"conversation_id": conversation["id"], "client_message_id": client_message_id}
@@ -243,6 +248,7 @@ async def send_message(
         try:
             result = await col.insert_one(message)
             message["_id"] = result.inserted_id
+            created = True
         except DuplicateKeyError:
             # The same retry arrived twice at once; the other one stored it
             message = await col.find_one(
@@ -250,7 +256,26 @@ async def send_message(
             )
 
     await sync_conversation(conversation["id"])
-    return _convert_id(message)
+    return _convert_id(message), created
+
+
+async def claim_email_slot(
+    conversation_id: str, recipient_id: str, now: str, not_since: str
+) -> bool:
+    """Claim the right to email recipient_id about this conversation.
+
+    Succeeds only if they haven't been emailed about it since `not_since`,
+    in one guarded write, so a burst of messages claims it once.
+    """
+    oid = _oid(conversation_id)
+    if oid is None:
+        return False
+    key = f"last_emailed_at.{recipient_id}"
+    result = await get_db()["conversations"].update_one(
+        {"_id": oid, "$or": [{key: {"$exists": False}}, {key: {"$lt": not_since}}]},
+        {"$set": {key: now}},
+    )
+    return result.modified_count > 0
 
 
 async def mark_read(conversation: Dict[str, Any], user_id: str, up_to: str) -> int:
