@@ -6,16 +6,7 @@ import { itemsAPI } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { getItemMetadata, getImageUrl } from '@/utils/itemParser';
 import { Camera } from '@/components/icons';
-
-const CATEGORIES = [
-  'Tops',
-  'Bottoms',
-  'Dresses',
-  'Jackets',
-  'Sweaters',
-  'Shoes',
-  'Accessories',
-];
+import { CATEGORIES, OTHER_SIZE, getSizesForCategory } from '@/config/constants';
 
 const LOCATIONS = [
   'San Francisco',
@@ -48,18 +39,25 @@ export default function EditItemForm({ itemId, initialItem }) {
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [previousSize, setPreviousSize] = useState('');
 
   // Initialize form with existing item data
   useEffect(() => {
     if (initialItem) {
       const metadata = getItemMetadata(initialItem);
-      
+      const category = initialItem.category || metadata.category || '';
+      const savedSize = initialItem.size || metadata.size || '';
+      // A size that isn't on the category's list (old free text, or Other
+      // from the size migration) has to be picked again from the list.
+      const sizeListed = getSizesForCategory(category).includes(savedSize);
+      setPreviousSize(sizeListed ? '' : savedSize);
+
       // Pre-fill form data
       setFormData({
         title: initialItem.title || '',
         description: metadata.mainDescription || initialItem.description || '',
-        category: initialItem.category || metadata.category || '',
-        size: initialItem.size || metadata.size || '',
+        category,
+        size: sizeListed ? savedSize : '',
         location: initialItem.location || metadata.location || '',
         condition: initialItem.condition || metadata.condition || '',
         branded: initialItem.branded || (metadata.branded === 'Yes' ? 'Yes' : 'No'),
@@ -128,7 +126,9 @@ export default function EditItemForm({ itemId, initialItem }) {
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setFormData({ ...formData, [name]: value });
+    // Sizes depend on the category, so a new category clears the size.
+    const next = name === 'category' ? { category: value, size: '' } : { [name]: value };
+    setFormData({ ...formData, ...next });
     if (errors[name]) {
       setErrors({ ...errors, [name]: '' });
     }
@@ -146,7 +146,7 @@ export default function EditItemForm({ itemId, initialItem }) {
     if (!formData.title.trim()) newErrors.title = 'Title is required';
     if (!formData.description.trim()) newErrors.description = 'Description is required';
     if (!formData.category) newErrors.category = 'Category is required';
-    if (!formData.size.trim()) newErrors.size = 'Size is required';
+    if (!formData.size) newErrors.size = 'Size is required';
     if (!formData.location) newErrors.location = 'Location is required';
     if (!formData.condition) newErrors.condition = 'Condition is required';
     if (images.length === 0) newErrors.images = 'At least one image is required';
@@ -181,7 +181,7 @@ export default function EditItemForm({ itemId, initialItem }) {
         title: formData.title.trim(),
         description: formData.description.trim(),
         category: formData.category,
-        size: formData.size.trim(),
+        size: formData.size,
         location: formData.location,
         condition: formData.condition,
         branded: formData.branded,
@@ -431,16 +431,29 @@ export default function EditItemForm({ itemId, initialItem }) {
           <label htmlFor="size" className="block text-sm font-medium mb-2 text-swapcircle-primary">
             Size *
           </label>
-          <input
+          <select
             id="size"
             name="size"
-            type="text"
             value={formData.size}
             onChange={handleInputChange}
-            placeholder="e.g., M, 8, One size"
+            disabled={!formData.category}
             className={`input-swapcircle ${errors.size ? 'border-err/30' : ''}`}
             required
-          />
+          >
+            <option value="">{formData.category ? 'Select a size' : 'Select a category first'}</option>
+            {getSizesForCategory(formData.category).map((size) => (
+              <option key={size} value={size}>
+                {size}
+              </option>
+            ))}
+          </select>
+          {previousSize && !formData.size && (
+            <p className="text-sm text-ink-soft mt-1" data-testid="previous-size">
+              {previousSize === OTHER_SIZE
+                ? 'Please pick a size from the list so buyers can find this item.'
+                : `Was "${previousSize}". Please pick a size from the list so buyers can find this item.`}
+            </p>
+          )}
           {errors.size && (
             <p className="text-sm text-err mt-1">{errors.size}</p>
           )}

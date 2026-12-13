@@ -22,6 +22,13 @@ const notifications = [
     read: false,
   },
   {
+    id: 'n4',
+    event_type: 'size_update_needed',
+    item_id: 'item_5',
+    message: 'Please update the size on Straight-leg jeans so buyers can find it.',
+    read: false,
+  },
+  {
     id: 'n2',
     event_type: 'swap_expired',
     message: 'Your swap for "Olive jacket" expired because no pickup was agreed.',
@@ -54,6 +61,13 @@ describe('NotificationCenter', () => {
     await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
     await userEvent.click(screen.getByText(/Pickup in 1 hour/))
     expect(push).toHaveBeenCalledWith('/messages/conv_7')
+  })
+
+  test('a size update notice opens the item edit page', async () => {
+    render(<NotificationCenter />)
+    await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
+    await userEvent.click(screen.getByText(/Please update the size/))
+    expect(push).toHaveBeenCalledWith('/product/item_5/edit')
   })
 
   test('other swap notifications still open the profile tab', async () => {

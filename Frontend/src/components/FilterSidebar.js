@@ -1,16 +1,16 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { CATEGORIES, SIZE_FILTER_GROUPS, getSizeGroup } from '@/config/constants';
 
-const CATEGORIES = [
-  'Tops',
-  'Bottoms',
-  'Dresses',
-  'Jackets',
-  'Sweaters',
-  'Shoes',
-  'Accessories',
-];
+// Size filter groups that fit the selected categories (all groups when none is selected).
+const FILTER_GROUP_FOR = { tops: 'Clothing', bottoms: 'Clothing', shoes: 'Shoes', accessories: 'Accessories' };
+
+export const sizeGroupsForCategories = (categories = []) => {
+  if (!categories.length) return SIZE_FILTER_GROUPS;
+  const wanted = new Set(categories.map((c) => FILTER_GROUP_FOR[getSizeGroup(c)]));
+  return SIZE_FILTER_GROUPS.filter((group) => wanted.has(group.label));
+};
 
 const LOCATIONS = [
   'San Francisco',
@@ -46,11 +46,17 @@ export default function FilterSidebar({ filters, onChange, onClose }) {
   const updateFilter = (filterType, value, checked) => {
     const newFilters = { ...localFilters };
 
-    if (filterType === 'categories' || filterType === 'conditions' || filterType === 'locations') {
+    if (filterType === 'categories' || filterType === 'conditions' || filterType === 'locations' || filterType === 'sizes') {
+      const current = newFilters[filterType] || [];
       if (checked) {
-        newFilters[filterType] = [...newFilters[filterType], value];
+        newFilters[filterType] = [...current, value];
       } else {
-        newFilters[filterType] = newFilters[filterType].filter((item) => item !== value);
+        newFilters[filterType] = current.filter((item) => item !== value);
+      }
+      if (filterType === 'categories') {
+        // Drop sizes that no longer fit the selected categories.
+        const fitting = new Set(sizeGroupsForCategories(newFilters.categories).flatMap((g) => g.sizes));
+        newFilters.sizes = (newFilters.sizes || []).filter((size) => fitting.has(size));
       }
     } else if (filterType === 'availability') {
       // Single-select availability: 'all' | 'available' | 'unavailable' | 'pending'
@@ -93,6 +99,7 @@ export default function FilterSidebar({ filters, onChange, onClose }) {
       categories: [],
       locations: [],
       conditions: [],
+      sizes: [],
       minCredits: null,
       maxCredits: null,
       availability: 'available',
@@ -221,6 +228,44 @@ export default function FilterSidebar({ filters, onChange, onClose }) {
               </label>
             ))}
           </div>
+        </div>
+
+        {/* Size */}
+        <div className="py-5" data-testid="size-filter">
+          <h3 className="microlabel text-ink-faint mb-3">
+            Size
+          </h3>
+          {(() => {
+            const groups = sizeGroupsForCategories(localFilters.categories);
+            const selected = localFilters.sizes || [];
+            return groups.map((group) => (
+              <div key={group.label} className="mb-3 last:mb-0">
+                {groups.length > 1 && (
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-ink-faint mb-2">
+                    {group.label}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {group.sizes.map((size) => (
+                    <label
+                      key={size}
+                      className={selected.includes(size) ? PILL_SELECTED : PILL_UNSELECTED}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(size)}
+                        onChange={(e) => updateFilter('sizes', size, e.target.checked)}
+                        className="sr-only"
+                      />
+                      <span>
+                        {size}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ));
+          })()}
         </div>
 
         {/* Location */}

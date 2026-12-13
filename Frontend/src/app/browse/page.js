@@ -11,6 +11,7 @@ import { itemsAPI } from '@/services/api';
 import { toListingCardData } from '@/utils/itemTransforms';
 import { useAuth } from '@/contexts/AuthContext';
 import { Garment, Spinner } from '@/components/icons';
+import { fitsMySizes, hasSavedSizes } from '@/utils/mySizes';
 
 const RADIUS_MIN = 5;
 const RADIUS_MAX = 500;
@@ -23,10 +24,12 @@ export default function BrowsePage() {
     categories: [],
     locations: [],
     conditions: [],
+    sizes: [],
     minCredits: null,
     maxCredits: null,
     availability: 'available',
   });
+  const [mySizesOn, setMySizesOn] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [listings, setListings] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -52,6 +55,10 @@ export default function BrowsePage() {
   const userLat = user?.campus_lat ?? null;
   const userLng = user?.campus_lng ?? null;
   const hasCampus = userLat !== null && userLng !== null;
+  const savedSizes = user?.sizes || null;
+  const canUseMySizes = hasSavedSizes(savedSizes);
+  const applyMySizes = mySizesOn && canUseMySizes;
+  const sizeKey = (filters.sizes || []).join('|');
 
   // ── University dropdown ──────────────────────────────────────────────────
 
@@ -169,6 +176,9 @@ export default function BrowsePage() {
   // ── Item fetching ────────────────────────────────────────────────────────
 
   useEffect(() => {
+    // A newer fetch (e.g. after another size is ticked) supersedes this one;
+    // its late result, error or loading state must not overwrite the newer one.
+    let superseded = false;
     const fetchItems = async () => {
       try {
         setLoading(true);
@@ -180,16 +190,22 @@ export default function BrowsePage() {
           if (universityFilter) params.university = universityFilter;
           if (campusFilter) params.campus = campusFilter;
         }
+        if (sizeKey) params.size = sizeKey.split('|');
         const data = await itemsAPI.getItems(params);
+        if (superseded) return;
         setListings(Array.isArray(data) ? data : []);
       } catch (err) {
+        if (superseded) return;
         setError(err.message || 'Failed to load items');
       } finally {
-        setLoading(false);
+        if (!superseded) setLoading(false);
       }
     };
     fetchItems();
-  }, [universityFilter, campusFilter, radiusMode, nearbyCampuses]);
+    return () => {
+      superseded = true;
+    };
+  }, [universityFilter, campusFilter, radiusMode, nearbyCampuses, sizeKey]);
 
   // ── Client-side filter + sort ────────────────────────────────────────────
 
@@ -202,7 +218,8 @@ export default function BrowsePage() {
     }).filter(Boolean);
 
   const filteredListings = useMemo(() => {
-    let filtered = transformListings(listings);
+    const source = applyMySizes ? listings.filter((item) => fitsMySizes(item, savedSizes)) : listings;
+    let filtered = transformListings(source);
     if (user) filtered = filtered.filter((i) => !i.isOwner);
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -226,12 +243,13 @@ export default function BrowsePage() {
       default: break;
     }
     return filtered;
-  }, [searchQuery, filters, sortBy, listings, user]);
+  }, [searchQuery, filters, sortBy, listings, user, applyMySizes, savedSizes]);
 
   // ── Helpers ──────────────────────────────────────────────────────────────
 
   const clearFilters = () => {
-    setFilters({ categories: [], locations: [], conditions: [], minCredits: null, maxCredits: null, availability: 'available' });
+    setFilters({ categories: [], locations: [], conditions: [], sizes: [], minCredits: null, maxCredits: null, availability: 'available' });
+    setMySizesOn(false);
     setSearchQuery('');
     setUniversityFilter('');
     setCampusFilter('');
@@ -242,6 +260,8 @@ export default function BrowsePage() {
     filters.categories.length +
     (filters.locations?.length || 0) +
     filters.conditions.length +
+    (filters.sizes?.length || 0) +
+    (applyMySizes ? 1 : 0) +
     (filters.minCredits !== null ? 1 : 0) +
     (filters.maxCredits !== null ? 1 : 0) +
     (filters.availability !== 'all' ? 1 : 0);
@@ -448,6 +468,24 @@ export default function BrowsePage() {
                 </span>
               )}
             </button>
+            {canUseMySizes && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mySizesOn}
+                onClick={() => setMySizesOn((on) => !on)}
+                data-testid="my-sizes-switch"
+                className={`flex items-center justify-center gap-2 px-4 py-2 border font-mono text-[11px] uppercase tracking-wider transition-colors duration-150 ${
+                  mySizesOn ? 'bg-ink text-paper border-ink' : 'border-line text-ink-soft hover:border-ink hover:text-ink'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block w-2.5 h-2.5 border ${mySizesOn ? 'bg-paper border-paper' : 'border-current'}`}
+                />
+                My sizes
+              </button>
+            )}
             <div className="lg:w-48">
               <SortDropdown value={sortBy} onChange={setSortBy} />
             </div>
@@ -491,6 +529,19 @@ export default function BrowsePage() {
                   {cond}
                 </span>
               ))}
+              {filters.sizes?.map((size) => (
+                <span
+                  key={size}
+                  className="microlabel px-3 py-1.5 bg-surface border border-line text-ink-soft"
+                >
+                  {size}
+                </span>
+              ))}
+              {applyMySizes && (
+                <span className="microlabel px-3 py-1.5 bg-surface border border-line text-ink-soft">
+                  My sizes
+                </span>
+              )}
               {(filters.minCredits !== null || filters.maxCredits !== null) && (
                 <span className="microlabel px-3 py-1.5 rounded-full bg-surface border border-line text-ink-soft">
                   Credits: {filters.minCredits !== null ? filters.minCredits : '0'} -{' '}

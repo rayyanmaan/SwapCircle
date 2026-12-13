@@ -78,6 +78,54 @@ export const CREDIT_PACKS = [
   { id: 'large', credits: 30, price_usd: 39.99 },
 ];
 
+// Sizes — mirrors Backend/config_defaults/sizes.py (a backend test checks they match)
+export const SIZE_GROUPS = {
+  tops: ['XS', 'S', 'M', 'L', 'XL', 'XXL'],
+  bottoms: ['XS', 'S', 'M', 'L', 'XL', 'XXL'],
+  shoes: ['EU 35', 'EU 36', 'EU 37', 'EU 38', 'EU 39', 'EU 40', 'EU 41', 'EU 42', 'EU 43', 'EU 44', 'EU 45', 'EU 46', 'EU 47'],
+  accessories: ['One size'],
+};
+
+// Listing category -> size group. Tops, Dresses, Jackets and Sweaters use the tops list.
+export const CATEGORY_SIZE_GROUP = {
+  Tops: 'tops',
+  Bottoms: 'bottoms',
+  Dresses: 'tops',
+  Jackets: 'tops',
+  Sweaters: 'tops',
+  Shoes: 'shoes',
+  Accessories: 'accessories',
+};
+
+export const CATEGORIES = Object.keys(CATEGORY_SIZE_GROUP);
+
+// Saved sizes for the My sizes filter (Settings).
+export const USER_SIZE_KEYS = ['tops', 'bottoms', 'shoes'];
+
+// Set only by the one-time size migration; the owner must pick a listed size on edit.
+export const OTHER_SIZE = 'Other';
+
+const sizeGroupFor = (category) => {
+  if (!category) return null;
+  const wanted = String(category).trim().toLowerCase();
+  const match = Object.keys(CATEGORY_SIZE_GROUP).find((name) => name.toLowerCase() === wanted);
+  return match ? CATEGORY_SIZE_GROUP[match] : null;
+};
+
+export const getSizeGroup = sizeGroupFor;
+
+export const getSizesForCategory = (category) => {
+  const group = sizeGroupFor(category);
+  return group ? SIZE_GROUPS[group] : [];
+};
+
+// Filter groups when no category is selected. Tops and bottoms share the letter sizes.
+export const SIZE_FILTER_GROUPS = [
+  { label: 'Clothing', sizes: SIZE_GROUPS.tops },
+  { label: 'Shoes', sizes: SIZE_GROUPS.shoes },
+  { label: 'Accessories', sizes: SIZE_GROUPS.accessories },
+];
+
 export default {
   API_BASE_URL,
   PLACEHOLDER_IMAGE_URL,
@@ -97,4 +145,12 @@ export default {
   MEMBERSHIP_TIERS,
   getTier,
   CREDIT_PACKS,
+  SIZE_GROUPS,
+  CATEGORY_SIZE_GROUP,
+  CATEGORIES,
+  USER_SIZE_KEYS,
+  OTHER_SIZE,
+  getSizeGroup,
+  getSizesForCategory,
+  SIZE_FILTER_GROUPS,
 };

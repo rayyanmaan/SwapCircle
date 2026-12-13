@@ -1,6 +1,6 @@
 from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List
+from typing import Dict, Optional, List
 
 from config_defaults.credit_config import TIER_SWAPPER
 
@@ -85,6 +85,7 @@ class UserUpdate(BaseModel):
     credits: Optional[float] = None
     email_verified: Optional[bool] = None
     membership_tier: Optional[str] = None
+    sizes: Optional[Dict[str, Optional[str]]] = None
 
 
 class UserOut(BaseModel):
@@ -113,6 +114,8 @@ class UserOut(BaseModel):
     average_rating: Optional[float] = None
     total_ratings: int = 0
     membership_tier: str = TIER_SWAPPER
+    # Saved sizes for the My sizes filter; only returned to the user themselves.
+    sizes: Optional[Dict[str, Optional[str]]] = None
 
 
 class Login(BaseModel):

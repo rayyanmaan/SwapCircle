@@ -17,20 +17,12 @@ import {
   TIER_CIRCLE,
   TIER_CURATOR,
   TIER_SWAPPER,
+  CATEGORIES,
+  getSizesForCategory,
 } from '@/config/constants';
 import UpgradeModal from '@/components/UpgradeModal';
 import PaymentModal from '@/components/PaymentModal';
 import { Camera } from '@/components/icons';
-
-const CATEGORIES = [
-  'Tops',
-  'Bottoms',
-  'Dresses',
-  'Jackets',
-  'Sweaters',
-  'Shoes',
-  'Accessories',
-];
 
 const CONDITIONS = ['Like New', 'Excellent', 'Good', 'Gently Used'];
 
@@ -218,7 +210,9 @@ export default function UploadForm() {
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setFormData({ ...formData, [name]: value });
+    // Sizes depend on the category, so a new category clears the size.
+    const next = name === 'category' ? { category: value, size: '' } : { [name]: value };
+    setFormData({ ...formData, ...next });
     if (errors[name]) {
       setErrors({ ...errors, [name]: '' });
     }
@@ -236,7 +230,7 @@ export default function UploadForm() {
     if (!formData.title.trim()) newErrors.title = 'Title is required';
     if (!formData.description.trim()) newErrors.description = 'Description is required';
     if (!formData.category) newErrors.category = 'Category is required';
-    if (!formData.size.trim()) newErrors.size = 'Size is required';
+    if (!formData.size) newErrors.size = 'Size is required';
     if (!formData.condition) newErrors.condition = 'Condition is required';
     if (images.length === 0) newErrors.images = 'At least one image is required';
 
@@ -300,7 +294,7 @@ export default function UploadForm() {
         title: formData.title.trim(),
         description: formData.description.trim(),
         category: formData.category,
-        size: formData.size.trim(),
+        size: formData.size,
         location: userCampus || userUniversity || '',
         university: userUniversity || null,
         campus: userCampus || null,
@@ -553,16 +547,22 @@ export default function UploadForm() {
           <label htmlFor="size" className="microlabel text-ink-soft block mb-2">
             Size *
           </label>
-          <input
+          <select
             id="size"
             name="size"
-            type="text"
             value={formData.size}
             onChange={handleInputChange}
-            placeholder="e.g., M, 8, One size"
+            disabled={!formData.category}
             className={`input-swapcircle ${errors.size ? 'border-err' : ''}`}
             required
-          />
+          >
+            <option value="">{formData.category ? 'Select a size' : 'Select a category first'}</option>
+            {getSizesForCategory(formData.category).map((size) => (
+              <option key={size} value={size}>
+                {size}
+              </option>
+            ))}
+          </select>
           {errors.size && (
             <p className="text-sm text-err mt-1">{errors.size}</p>
           )}
