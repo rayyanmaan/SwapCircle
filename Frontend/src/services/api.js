@@ -963,6 +963,13 @@ export const itemsAPI = {
   /**
    * Buyer confirms they have the item ("Got it"). Pays the owner the held credits.
    */
+  /** Open (or reuse) the conversation between the two people in a swap. */
+  async openSwapConversation(requestId) {
+    return apiRequest(`/swaps/requests/${requestId}/conversation`, {
+      method: 'POST',
+    });
+  },
+
   async confirmSwap(requestId) {
     return apiRequest(`/swaps/requests/${requestId}/confirm`, {
       method: 'POST',

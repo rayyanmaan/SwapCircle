@@ -87,6 +87,37 @@ describe('PickupCard', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
+  test('a card the server says can no longer be accepted offers only Suggest another time', async () => {
+    // The open suggestion's time has passed, so the swap asks for a new one.
+    const stale = { ...open, next_actor: 'either', next_action: 'suggest_pickup' }
+    const onSuggestAnother = jest.fn()
+    render(<PickupCard message={card('m1')} swap={stale} mine={false} onSuggestAnother={onSuggestAnother} />)
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest another time' }))
+    expect(onSuggestAnother).toHaveBeenCalled()
+  })
+
+  test('a past card after an agreed pickup offers no Accept either', () => {
+    const stale = { ...open, pickup_time: '2027-01-13T10:00:00', next_actor: 'buyer', next_action: 'confirm_or_decline_item' }
+    render(<PickupCard message={card('m1')} swap={stale} mine={false} />)
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Suggest another time' })).toBeInTheDocument()
+  })
+
+  test('Accept stays while the server asks for an answer, or says nothing', () => {
+    const answering = { ...open, next_actor: 'buyer', next_action: 'respond_to_pickup' }
+    const { rerender } = render(<PickupCard message={card('m1')} swap={answering} mine={false} />)
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    rerender(<PickupCard message={card('m1')} swap={open} mine={false} />)
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+  })
+
+  test('the suggester never gets Suggest another time on a stale card either', () => {
+    const stale = { ...open, next_actor: 'either', next_action: 'suggest_pickup' }
+    render(<PickupCard message={card('m1')} swap={stale} mine />)
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
   test('shows an accept error on the card', () => {
     render(<PickupCard message={card('m1')} swap={open} mine={false} error="Could not accept." />)
     expect(screen.getByRole('alert')).toHaveTextContent('Could not accept.')

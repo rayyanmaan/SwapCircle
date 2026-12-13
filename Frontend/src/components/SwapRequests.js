@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { creditsPhrase, displayName } from '@/utils/credits';
-import { declineReasonText } from '@/utils/declineReasons';
 import {
   agreePickupByText,
   countdownText,
@@ -20,6 +19,7 @@ import ConfirmationModal from './ConfirmationModal';
 import SwapProcessingModal from './SwapProcessingModal';
 import DeclineAtPickupModal from './DeclineAtPickupModal';
 import ReviewModal from './ReviewModal';
+import SwapTracker from './SwapTracker';
 
 // Status labels for the swap cards. Monochrome per Studio Mono; only the
 // end states use the reserved ok / err colours.
@@ -107,6 +107,8 @@ export default function SwapRequests() {
   const [notice, setNotice] = useState(null);
   // The review prompt the buyer sees straight after Got it
   const [reviewing, setReviewing] = useState(null);
+  // The tracker's Suggest pickup / Answer suggestion: opening the chat
+  const [openingConversationId, setOpeningConversationId] = useState(null);
 
   // Doesn't match (buyer declines at pickup)
   const [decliningRequest, setDecliningRequest] = useState(null);
@@ -259,6 +261,20 @@ export default function SwapRequests() {
   };
 
   // ===== DOESN'T MATCH (DECLINE AT PICKUP) HANDLERS =====
+  // Suggesting or answering a pickup happens in the conversation about the swap
+  const openConversation = async (request) => {
+    setOpeningConversationId(request.id);
+    try {
+      const conversation = await itemsAPI.openSwapConversation(request.id);
+      router.push(`/messages/${conversation.id}`);
+    } catch (err) {
+      console.error('Error opening the conversation:', err);
+      alert(err.message || 'Could not open the conversation');
+    } finally {
+      setOpeningConversationId(null);
+    }
+  };
+
   const openDecline = (request) => {
     setDeclineError(null);
     setDecliningRequest(request);
@@ -433,39 +449,26 @@ export default function SwapRequests() {
                         </p>
                       </div>
 
-                      {request.status === 'approved' ? (
-                        <div>
-                          <p className="text-sm text-ink">
-                            {creditsPhrase(request.credits_required)}{' '}
-                            {Number(request.credits_required) === 1 ? 'is' : 'are'} reserved for you.
-                            {' '}You&apos;ll get {Number(request.credits_required) === 1 ? 'it' : 'them'} when{' '}
-                            {displayName(request.requester)} confirms.
-                          </p>
-                          <PickupDeadline request={request} />
-                        </div>
-                      ) : (
-                        /* Action Buttons */
-                        <div className="flex gap-3">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openApproveConfirm(request.item_id, request.id);
-                            }}
-                            className="btn-primary px-6 py-2"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openRejectConfirm(request.item_id, request.id);
-                            }}
-                            className="btn-secondary px-6 py-2"
-                          >
-                            Reject
-                          </button>
-                        </div>
+                      {request.status === 'approved' && (
+                        <p className="text-sm text-ink">
+                          {creditsPhrase(request.credits_required)}{' '}
+                          {Number(request.credits_required) === 1 ? 'is' : 'are'} reserved for you.
+                          {' '}You&apos;ll get {Number(request.credits_required) === 1 ? 'it' : 'them'} when{' '}
+                          {displayName(request.requester)} confirms.
+                        </p>
                       )}
+
+                      {/* Where the swap stands, who acts next, and their button */}
+                      <SwapTracker
+                        swap={request}
+                        viewerRole="owner"
+                        otherName={displayName(request.requester, 'the buyer')}
+                        details={<PickupDeadline request={request} />}
+                        onApprove={() => openApproveConfirm(request.item_id, request.id)}
+                        onReject={() => openRejectConfirm(request.item_id, request.id)}
+                        onOpenConversation={() => openConversation(request)}
+                        openingConversation={openingConversationId === request.id}
+                      />
                     </div>
                   </div>
                 </div>
@@ -531,25 +534,14 @@ export default function SwapRequests() {
                           <strong>Requested:</strong>{' '}
                           {new Date(request.created_at).toLocaleDateString()}
                         </p>
-                        {request.status === 'pending' && (
-                          <p className="text-swapcircle-primary mt-2">
-                            Waiting for owner approval...
-                          </p>
-                        )}
                         {request.status === 'approved' && (
                           <p className="text-ink mt-2">
                             Your {creditsPhrase(request.credits_required)}{' '}
                             {Number(request.credits_required) === 1 ? 'is' : 'are'} on hold until you have the item.
                           </p>
                         )}
-                        <PickupDeadline request={request} />
                         {request.status === 'expired' && (
                           <p className="text-ink mt-2">{expiredText(request, false)}</p>
-                        )}
-                        {request.status === 'completed' && (
-                          <p className="text-ok mt-2 inline-flex items-center gap-1.5">
-                            <Check className="w-4 h-4" /> Swap complete.
-                          </p>
                         )}
                         {request.status === 'declined_at_pickup' &&
                           request.decline_settled === false && (
@@ -565,23 +557,23 @@ export default function SwapRequests() {
                         {request.status === 'declined_at_pickup' &&
                           request.decline_settled !== false && (
                           <p className="text-ink mt-2">
-                            You declined this item at pickup. Reason:{' '}
-                            {declineReasonText(request.decline_reason)}. Your{' '}
-                            {creditsPhrase(request.credits_required)}{' '}
+                            Your {creditsPhrase(request.credits_required)}{' '}
                             {Number(request.credits_required) === 1 ? 'was' : 'were'} refunded.
                           </p>
                         )}
-                        {request.status === 'rejected' && (
-                          <p className="text-err mt-2">
-                            Swap request was rejected by the owner.
-                          </p>
-                        )}
-                        {request.status === 'cancelled' && (
-                          <p className="text-ink-faint mt-2">
-                            Swap request was cancelled.
-                          </p>
-                        )}
                       </div>
+
+                      {/* Where the swap stands, who acts next, and their button */}
+                      <SwapTracker
+                        swap={request}
+                        viewerRole="buyer"
+                        otherName={displayName(request.owner, 'the owner')}
+                        details={<PickupDeadline request={request} />}
+                        onOpenConversation={() => openConversation(request)}
+                        openingConversation={openingConversationId === request.id}
+                        onGotIt={() => setConfirmingRequest(request)}
+                        onDoesntMatch={() => openDecline(request)}
+                      />
 
                       {/* Cancel Button - Only for pending requests */}
                       {request.status === 'pending' && (
@@ -620,15 +612,18 @@ export default function SwapRequests() {
                           </div>
                         )}
 
-                      {/* Got it - buyer confirms they have the item */}
-                      {request.status === 'approved' && (
+                      {/* Got it and Doesn't match stay open before a pickup is agreed
+                          (the tracker shows them once it is the buyer's turn). Secondary
+                          style so the tracker's next step is the one primary button. */}
+                      {request.status === 'approved' &&
+                        request.next_action !== 'confirm_or_decline_item' && (
                         <div className="mt-4 flex gap-3">
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
                               setConfirmingRequest(request);
                             }}
-                            className="btn-primary px-6 py-2"
+                            className="btn-secondary px-6 py-2"
                           >
                             Got it
                           </button>

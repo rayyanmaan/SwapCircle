@@ -214,7 +214,7 @@ async def get_conversation(conversation_id: str, request: Request):
         swap = await pickup_service.find_swap_for_conversation(conversation)
     except Exception:
         swap = None
-    presented["swap"] = pickup_service.swap_summary(swap)
+    presented["swap"] = await pickup_service.swap_summary(swap, conversation.get("owner_id"))
     return presented
 
 
@@ -406,4 +406,7 @@ async def accept_pickup(conversation_id: str, message_id: str, request: Request)
             "pickup_accepted",
             lambda title: f"{name} accepted the pickup for {title}: {_pickup_text(message)}.",
         )
-    return {"message": message, "swap": pickup_service.swap_summary(swap)}
+    return {
+        "message": message,
+        "swap": await pickup_service.swap_summary(swap, conversation.get("owner_id")),
+    }

@@ -29,6 +29,7 @@ import re
 from services import (
     activity_emails,
     auth_service,
+    conversation_service,
     credit_followup_service,
     pickup_deadline_service,
     swap_service,
@@ -36,6 +37,7 @@ from services import (
     credit_service,
     notification_service,
     rating_service,
+    swap_progress,
 )
 from models.rating_model import MyReviewOut
 from routes.rating_routes import review_out
@@ -162,9 +164,14 @@ async def _run_pickup_deadlines_lazily(background_tasks: Optional[BackgroundTask
         print(f"WARNING: pickup deadline check failed: {exc}")
 
 
-def _with_deadline(swap: dict) -> dict:
-    """Add whether the swap's accepted pickup has passed (see the deadline rule)."""
-    return {**swap, "overdue": pickup_deadline_service.is_overdue(swap)}
+async def _with_deadline(swap: dict, owner_id: Optional[str] = None) -> dict:
+    """Add whether the swap's accepted pickup has passed (see the deadline
+    rule), and who acts next (next_actor, next_action) for the tracker."""
+    return {
+        **swap,
+        "overdue": pickup_deadline_service.is_overdue(swap),
+        **await swap_progress.next_step_for(swap, owner_id),
+    }
 
 
 @router.post("/items/{item_id}/request", status_code=status.HTTP_200_OK)
@@ -1144,7 +1151,7 @@ async def get_swap_requests(request: Request, background_tasks: BackgroundTasks 
         item = await storage_service.get_item(req.get("item_id"))
         requester = await get_user_by_id(req.get("requester_id"))
         enriched_owner_requests.append(
-            {**_with_deadline(req), "item": item, "requester": _public_user(requester)}
+            {**await _with_deadline(req, user_id), "item": item, "requester": _public_user(requester)}
         )
 
     enriched_requester_requests = []
@@ -1153,7 +1160,7 @@ async def get_swap_requests(request: Request, background_tasks: BackgroundTasks 
         owner_id = _resolve_owner_id(req, item)
         owner = await get_user_by_id(owner_id) if owner_id else None
         enriched_requester_requests.append(
-            {**_with_deadline(req), "item": item, "owner": _public_user(owner)}
+            {**await _with_deadline(req, owner_id), "item": item, "owner": _public_user(owner)}
         )
 
     return {
@@ -1180,7 +1187,7 @@ async def get_swap_history(request: Request, background_tasks: BackgroundTasks =
 
         enriched_swaps.append(
             {
-                **_with_deadline(swap),
+                **await _with_deadline(swap, item_owner_id),
                 # Keep owner_id visible even if the item has since been deleted
                 "owner_id": item_owner_id,
                 "item": item,
@@ -1214,6 +1221,29 @@ async def get_swap_history(request: Request, background_tasks: BackgroundTasks =
             swap["reviewed_by_me"] = None if reviewed is None else swap.get("id") in reviewed
 
     return enriched_swaps
+
+
+@router.post("/requests/{request_id}/conversation", status_code=status.HTTP_200_OK)
+async def open_swap_conversation(request_id: str, request: Request):
+    """The conversation between the two people in a swap, about its item,
+    opened if there isn't one yet. Either person can open it, so the tracker
+    can take the owner to suggest or answer a pickup too."""
+    user_id = auth_service.get_user_id_from_request(request)
+    swap_request = await swap_service.get_swap_request(request_id)
+    if not swap_request:
+        raise HTTPException(status_code=404, detail="Swap request not found")
+    item_id = swap_request.get("item_id")
+    item = await storage_service.get_item(item_id) if item_id else None
+    buyer_id = swap_request.get("requester_id")
+    owner_id = _resolve_owner_id(swap_request, item)
+    if user_id not in (buyer_id, owner_id):
+        raise HTTPException(status_code=403, detail="Only the two people in a swap can open its conversation")
+    if not item or not owner_id or not buyer_id or owner_id == buyer_id:
+        raise HTTPException(status_code=400, detail="This swap has no conversation to open")
+    conversation = await conversation_service.open_conversation(
+        item_id=item.get("id") or item_id, owner_id=owner_id, buyer_id=buyer_id
+    )
+    return {"id": conversation.get("id")}
 
 
 @router.get("/requests/{request_id}/my-review", response_model=MyReviewOut)

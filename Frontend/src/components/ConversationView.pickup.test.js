@@ -177,3 +177,110 @@ describe('ConversationView pickup card', () => {
     expect(within(second).getByText('Suggested')).toBeInTheDocument()
   })
 })
+
+describe('ConversationView progress tracker', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  test('an approved swap shows the one-line tracker at the top', async () => {
+    await renderChat({
+      conv: conversation(approvedSwap({ next_actor: 'either', next_action: 'suggest_pickup' })),
+    })
+
+    const line = screen.getByTestId('swap-tracker-compact')
+    expect(line).toHaveTextContent('Approved')
+    expect(line).toHaveTextContent('Your turn. Suggest a pickup time and place.')
+  })
+
+  test('the line names the other person when it is their turn', async () => {
+    await renderChat({
+      conv: conversation(
+        approvedSwap({
+          pickup_time: '2099-01-14T14:00:00.000000',
+          pickup_spot: 'Library entrance',
+          next_actor: 'owner',
+          next_action: 'respond_to_pickup',
+          open_pickup_proposal: { message_id: 'm2', proposed_by: 'user_1' },
+        })
+      ),
+    })
+
+    expect(screen.getByTestId('swap-tracker-compact')).toHaveTextContent(
+      'Waiting on Bob Patel to answer your pickup suggestion.'
+    )
+  })
+
+  test('an overdue pickup says Pickup time passed', async () => {
+    await renderChat({
+      conv: conversation(
+        approvedSwap({
+          pickup_time: '2026-01-14T14:00:00.000000',
+          pickup_spot: 'Library entrance',
+          overdue: true,
+          next_actor: 'buyer',
+          next_action: 'confirm_or_decline_item',
+        })
+      ),
+    })
+
+    expect(screen.getByTestId('swap-tracker-compact')).toHaveTextContent('Pickup time passed')
+  })
+
+  test.each([null, { id: 'swap_1', status: 'pending' }, { id: 'swap_1', status: 'completed' }])(
+    'no tracker without an approved swap (%p)',
+    async (swap) => {
+      await renderChat({ conv: conversation(swap) })
+      expect(screen.queryByTestId('swap-tracker-compact')).not.toBeInTheDocument()
+    }
+  )
+
+  test('after suggesting, the line follows the server', async () => {
+    const api = await renderChat({
+      conv: conversation(approvedSwap({ next_actor: 'either', next_action: 'suggest_pickup' })),
+    })
+    api.conversationsAPI.suggestPickup.mockResolvedValueOnce(card('msg_new', 'user_1'))
+    api.conversationsAPI.get.mockResolvedValue(
+      conversation(
+        approvedSwap({
+          next_actor: 'owner',
+          next_action: 'respond_to_pickup',
+          open_pickup_proposal: { message_id: 'msg_new', proposed_by: 'user_1' },
+        })
+      )
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest pickup' }))
+    const sheet = await screen.findByRole('dialog')
+    fireEvent.change(within(sheet).getByLabelText('Date'), { target: { value: '2098-01-14' } })
+    fireEvent.change(within(sheet).getByLabelText('Time'), { target: { value: '14:00' } })
+    await userEvent.click(await within(sheet).findByLabelText('Student center'))
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Suggest pickup' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('swap-tracker-compact')).toHaveTextContent(
+        'Waiting on Bob Patel to answer your pickup suggestion.'
+      )
+    )
+  })
+
+  test('an older reply after suggesting doesn\'t undo the new card', async () => {
+    const api = await renderChat({
+      conv: conversation(approvedSwap({ next_actor: 'either', next_action: 'suggest_pickup' })),
+    })
+    api.conversationsAPI.suggestPickup.mockResolvedValueOnce(card('msg_new', 'user_1'))
+    // The server still answers with the swap from before the suggestion
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest pickup' }))
+    const sheet = await screen.findByRole('dialog')
+    fireEvent.change(within(sheet).getByLabelText('Date'), { target: { value: '2098-01-14' } })
+    fireEvent.change(within(sheet).getByLabelText('Time'), { target: { value: '14:00' } })
+    await userEvent.click(await within(sheet).findByLabelText('Student center'))
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Suggest pickup' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(api.conversationsAPI.get).toHaveBeenCalledTimes(2))
+    expect(within(screen.getByTestId('pickup-card')).getByText('Suggested')).toBeInTheDocument()
+  })
+})

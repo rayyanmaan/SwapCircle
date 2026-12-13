@@ -159,7 +159,14 @@ describe('SwapRequests credit hold', () => {
 
   test('owner still gets Approve and Reject on a pending request', async () => {
     await renderWith({
-      as_owner: [request({ requester: buyer, status: 'pending' })],
+      as_owner: [
+        request({
+          requester: buyer,
+          status: 'pending',
+          next_actor: 'owner',
+          next_action: 'approve_or_decline',
+        }),
+      ],
       as_requester: [],
     })
     const card = screen.getByText('Olive jacket').closest('div.border')
@@ -319,11 +326,11 @@ describe("SwapRequests doesn't match at pickup", () => {
         request({ owner, status: 'declined_at_pickup', decline_reason: 'not_as_pictured' }),
       ],
     })
-    expect(
-      screen.getByText(
-        'You declined this item at pickup. Reason: not as pictured. Your 3 credits were refunded.'
-      )
-    ).toBeInTheDocument()
+    // The tracker says how it ended, with the reason; the card says the refund.
+    expect(screen.getByTestId('swap-tracker-ended')).toHaveTextContent(
+      'Declined at pickup. Reason: not as pictured.'
+    )
+    expect(screen.getByText('Your 3 credits were refunded.')).toBeInTheDocument()
   })
 })
 
@@ -517,5 +524,220 @@ describe('SwapRequests agreed pickup', () => {
     })
     expect(screen.getByTestId('pickup-agreed')).toBeInTheDocument()
     expect(screen.getByText('Pickup time passed')).toBeInTheDocument()
+  })
+})
+
+describe('SwapRequests progress tracker', () => {
+  const { useRouter } = require('next/navigation')
+
+  afterEach(() => {
+    jest.clearAllMocks()
+    localStorage.clear()
+  })
+
+  const pendingForOwner = () =>
+    request({
+      requester: buyer,
+      status: 'pending',
+      next_actor: 'owner',
+      next_action: 'approve_or_decline',
+    })
+
+  test('the owner approves from the tracker with the same API call', async () => {
+    const itemsAPI = await renderWith({ as_owner: [pendingForOwner()], as_requester: [] })
+
+    expect(screen.getByTestId('swap-tracker-next')).toHaveTextContent(
+      'Your turn. Approve or decline this request.'
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    const dialogButtons = screen.getAllByRole('button', { name: 'Approve' })
+    await userEvent.click(dialogButtons[dialogButtons.length - 1])
+
+    await waitFor(() => expect(itemsAPI.approveSwapRequest).toHaveBeenCalledWith('item_1', 'req_1'))
+  })
+
+  test('the owner rejects from the tracker with the same API call', async () => {
+    const itemsAPI = await renderWith({ as_owner: [pendingForOwner()], as_requester: [] })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    const dialogButtons = screen.getAllByRole('button', { name: 'Reject' })
+    await userEvent.click(dialogButtons[dialogButtons.length - 1])
+
+    await waitFor(() => expect(itemsAPI.rejectSwapRequest).toHaveBeenCalledWith('item_1', 'req_1'))
+  })
+
+  test('the buyer waits on the owner by name and can still cancel', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, status: 'pending', next_actor: 'owner', next_action: 'approve_or_decline' })],
+    })
+
+    expect(screen.getByTestId('swap-tracker-next')).toHaveTextContent(
+      'Waiting on Bob Patel to approve or decline.'
+    )
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.getByText('Cancel Request')).toBeInTheDocument()
+  })
+
+  test('Suggest pickup opens the swap\'s conversation', async () => {
+    const itemsAPI = await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, next_actor: 'either', next_action: 'suggest_pickup' })],
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest pickup' }))
+
+    await waitFor(() => expect(itemsAPI.openSwapConversation).toHaveBeenCalledWith('req_1'))
+    expect(useRouter().push).toHaveBeenCalledWith('/messages/conv_1')
+  })
+
+  test('the owner can suggest a pickup too', async () => {
+    const itemsAPI = await renderWith({
+      as_owner: [request({ requester: buyer, next_actor: 'either', next_action: 'suggest_pickup' })],
+      as_requester: [],
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest pickup' }))
+
+    await waitFor(() => expect(itemsAPI.openSwapConversation).toHaveBeenCalledWith('req_1'))
+  })
+
+  test('Answer suggestion opens the conversation for whoever must answer', async () => {
+    const itemsAPI = await renderWith({
+      as_owner: [request({ requester: buyer, next_actor: 'owner', next_action: 'respond_to_pickup' })],
+      as_requester: [],
+    })
+
+    expect(screen.getByTestId('swap-tracker-next')).toHaveTextContent(
+      'Your turn. Accept or suggest another time.'
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Answer suggestion' }))
+    await waitFor(() => expect(itemsAPI.openSwapConversation).toHaveBeenCalledWith('req_1'))
+  })
+
+  test('a conversation that won\'t open says so', async () => {
+    const itemsAPI = await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, next_actor: 'either', next_action: 'suggest_pickup' })],
+    })
+    itemsAPI.openSwapConversation.mockRejectedValueOnce(new Error('No conversation'))
+    const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {})
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest pickup' }))
+
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('No conversation'))
+    expect(useRouter().push).not.toHaveBeenCalled()
+    alertSpy.mockRestore()
+    console.error.mockRestore()
+  })
+
+  test('before a pickup is agreed the buyer can still tap Got it', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, next_actor: 'either', next_action: 'suggest_pickup' })],
+    })
+
+    expect(screen.getAllByRole('button', { name: 'Got it' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: "Doesn't match" })).toHaveLength(1)
+  })
+
+  test('before a pickup is agreed the tracker holds the only primary button', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, next_actor: 'either', next_action: 'suggest_pickup' })],
+    })
+
+    expect(screen.getByRole('button', { name: 'Suggest pickup' })).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Got it' })).not.toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Got it' })).toHaveClass('btn-secondary')
+  })
+
+  test('once a pickup is agreed, Got it sits under the line, once, with the same API call', async () => {
+    const itemsAPI = await renderWith({
+      as_owner: [],
+      as_requester: [
+        request({
+          owner,
+          pickup_time: '2027-01-02T14:00:00',
+          pickup_spot: 'Library entrance',
+          next_actor: 'buyer',
+          next_action: 'confirm_or_decline_item',
+        }),
+      ],
+    })
+
+    const tracker = screen.getByTestId('swap-tracker')
+    expect(screen.getAllByRole('button', { name: 'Got it' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: "Doesn't match" })).toHaveLength(1)
+    await userEvent.click(within(tracker).getByRole('button', { name: 'Got it' }))
+    const buttons = screen.getAllByRole('button', { name: 'Got it' })
+    await userEvent.click(buttons[buttons.length - 1])
+
+    await waitFor(() => expect(itemsAPI.confirmSwap).toHaveBeenCalledWith('req_1'))
+  })
+
+  test('Doesn\'t match under the line opens the same decline sheet', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [
+        request({ owner, pickup_time: '2027-01-02T14:00:00', next_actor: 'buyer', next_action: 'confirm_or_decline_item' }),
+      ],
+    })
+
+    await userEvent.click(within(screen.getByTestId('swap-tracker')).getByRole('button', { name: "Doesn't match" }))
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  test('the owner waits on the buyer after an agreed pickup, with no button', async () => {
+    await renderWith({
+      as_owner: [
+        request({ requester: buyer, pickup_time: '2027-01-02T14:00:00', next_actor: 'buyer', next_action: 'confirm_or_decline_item' }),
+      ],
+      as_requester: [],
+    })
+
+    expect(screen.getByTestId('swap-tracker-next')).toHaveTextContent(
+      'Waiting on Alice to confirm after pickup.'
+    )
+    expect(within(screen.getByTestId('swap-tracker')).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  test('Pickup time passed shows above the line', async () => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [
+        request({
+          owner,
+          overdue: true,
+          pickup_time: '2026-01-02T14:00:00',
+          pickup_spot: 'Library entrance',
+          next_actor: 'buyer',
+          next_action: 'confirm_or_decline_item',
+        }),
+      ],
+    })
+
+    const tracker = screen.getByTestId('swap-tracker')
+    const ids = Array.from(tracker.querySelectorAll('[data-testid]')).map((n) => n.dataset.testid)
+    expect(ids.indexOf('pickup-overdue')).toBeGreaterThan(-1)
+    expect(ids.indexOf('pickup-overdue')).toBeLessThan(ids.indexOf('swap-tracker-next'))
+  })
+
+  test.each([
+    ['completed', {}, 'Swap complete.'],
+    ['rejected', {}, 'Declined by the owner.'],
+    ['cancelled', {}, 'Cancelled.'],
+    ['declined_at_pickup', { decline_reason: 'wrong_size' }, 'Declined at pickup. Reason: wrong size.'],
+    ['expired', {}, 'Expired, no pickup agreed.'],
+  ])('a %s swap says how it ended', async (status, extra, text) => {
+    await renderWith({
+      as_owner: [],
+      as_requester: [request({ owner, status, next_actor: 'none', next_action: 'none', ...extra })],
+    })
+
+    expect(screen.getByTestId('swap-tracker-ended')).toHaveTextContent(text)
+    expect(screen.queryByTestId('swap-tracker-next')).not.toBeInTheDocument()
   })
 })
