@@ -46,7 +46,7 @@ function HomeContent() {
           .filter(Boolean)
           .filter((item) => !item.isOwner);
 
-        setFeaturedListings(transformed.slice(0, 8));
+        setFeaturedListings(transformed);
       } catch (err) {
         console.error('Error fetching featured items:', err);
         setError(err.message || 'Failed to load featured items');
@@ -326,7 +326,7 @@ function HomeContent() {
                       </p>
                     </div>
                   ) : (
-                    <ListingsGrid title="" listings={featuredListings} />
+                    <ListingsGrid title="" listings={featuredListings.slice(0, 8)} />
                   )}
                 </>
               )}
@@ -384,7 +384,7 @@ function HomeContent() {
                       </p>
                     </div>
                   ) : (
-                    <ListingsGrid title="" listings={featuredListings} />
+                    <ListingsGrid title="" listings={featuredListings.slice(0, 8)} />
                   )}
                 </>
               )}
