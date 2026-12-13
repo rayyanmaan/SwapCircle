@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional, Tuple
 from config_defaults.pickup_spots import pickup_spots_for
 from database import connection
 from models.swap_request_model import SwapRequestStatus
-from services import conversation_service, pickup_deadline_service, swap_service
+from services import activity_emails, conversation_service, pickup_deadline_service, swap_service
 from services.pickup_deadline_service import (
     LATEST_PICKUP_AFTER_APPROVAL,
     parse_time,
@@ -84,7 +84,9 @@ async def find_swap_for_conversation(conversation: Dict[str, Any]) -> Optional[D
 async def _approved_swap_or_error(conversation: Dict[str, Any]) -> Dict[str, Any]:
     # Expire anything past its deadline first, so an expired swap can't get a pickup.
     try:
-        await pickup_deadline_service.run_pickup_deadlines()
+        await pickup_deadline_service.run_pickup_deadlines(
+            defer=activity_emails.run_in_background
+        )
     except Exception as exc:
         print(f"WARNING: pickup deadline check failed: {exc}")
     swap = await find_swap_for_conversation(conversation)

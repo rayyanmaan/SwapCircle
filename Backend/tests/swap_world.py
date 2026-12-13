@@ -91,11 +91,17 @@ class SwapWorld:
     async def _has_reference(self, reference_id):
         return reference_id in self.references
 
-    async def _deduct(self, user_id, amount, transaction_type="credit_deduct", description=None):
+    async def _deduct(
+        self, user_id, amount, transaction_type="credit_deduct", description=None, reference_id=None
+    ):
+        if reference_id and reference_id in self.applied_references:
+            return self.balances[user_id]  # like add_credits_once: taken only once
         if self.balances[user_id] < amount:
             raise ValueError("Insufficient credits")
         self.balances[user_id] -= amount
         self.ledger.append((user_id, -amount, transaction_type))
+        if reference_id:
+            self.applied_references.add(reference_id)
         return self.balances[user_id]
 
     @staticmethod
@@ -115,6 +121,7 @@ class SwapWorld:
             "services.storage_service._get_db_optional": lambda: db,
             "database.connection.get_db": lambda: db,
             "services.conversation_service.get_db": lambda: db,
+            "services.credit_followup_service.get_db": lambda: db,
             "services.auth_service.get_user_id_from_request": self._auth,
         }
         for target, fn in targets.items():
@@ -130,6 +137,12 @@ class SwapWorld:
         self._stack.enter_context(patch("services.credit_service.refund_credits", self.refund_mock))
         self._stack.enter_context(
             patch("services.credit_service.deduct_credits", AsyncMock(side_effect=self._deduct))
+        )
+        self._stack.enter_context(
+            patch(
+                "services.credit_service.credit_reference_applied",
+                AsyncMock(side_effect=lambda user_id, ref: ref in self.applied_references),
+            )
         )
         self._stack.enter_context(
             patch(

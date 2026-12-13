@@ -29,6 +29,7 @@ import re
 from services import (
     activity_emails,
     auth_service,
+    credit_followup_service,
     pickup_deadline_service,
     swap_service,
     storage_service,
@@ -66,6 +67,51 @@ def credits_phrase(amount) -> str:
     return f"{text} credit" if text == "1" else f"{text} credits"
 
 
+def _payout_reference(request_id: str) -> str:
+    """Ties the owner's payout to the swap, so it can only be made once."""
+    return f"swap_payout:{request_id}"
+
+
+def _hold_reference(request_id: str) -> str:
+    """Ties the buyer's hold to the request, so it can only be taken once."""
+    return f"swap_hold:{request_id}"
+
+
+def _hold_refund_reference(request_id: str) -> str:
+    """Ties giving back a pending request's hold to the request. Shared by
+    reject, cancel and a failed request creation, so the hold is given back at
+    most once whichever of them gets there."""
+    return f"swap_hold_refund:{request_id}"
+
+
+async def _make_owed_credit_change(request_id, reference_id, change, user_id) -> Optional[bool]:
+    """Make a credit change already saved on the swap as credit_due.
+
+    True: it was made. False: it certainly wasn't (the caller undoes its
+    status change, clearing credit_due). None: unknown; credit_due stays and
+    the scheduled job finishes it with the same reference.
+    """
+    try:
+        await change()
+        return True
+    except Exception as exc:
+        applied = await _credit_was_applied(user_id, reference_id)
+        print(f"WARNING: credit change {reference_id} for request {request_id} reported an error: {exc}")
+        return applied
+
+
+async def _credit_was_applied(user_id: str, reference_id: str) -> Optional[bool]:
+    """Whether a credit change tied to this reference went through: True or
+    False, or None when it can't be checked. On None the caller must not undo
+    its steps (the change may have been made); it records a follow-up that
+    finishes the change with the same reference (see credit_followup_service)."""
+    try:
+        return bool(await credit_service.credit_reference_applied(user_id, reference_id))
+    except Exception as exc:
+        print(f"WARNING: could not check credit change {reference_id}: {exc}")
+        return None
+
+
 def _public_user(user: Optional[dict]) -> Optional[dict]:
     """The small, public slice of a user that swap listings show."""
     if not user:
@@ -101,11 +147,14 @@ def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]
     return swap_request.get("owner_id") or (item.get("owner_id") if item else None)
 
 
-async def _run_pickup_deadlines_lazily() -> None:
+async def _run_pickup_deadlines_lazily(background_tasks: Optional[BackgroundTasks]) -> None:
     """Expire or flag swaps whose pickup deadline has passed before listing
-    them. A failure here must never stop someone seeing their swaps."""
+    them. A failure here must never stop someone seeing their swaps. Expiry
+    emails go out after the response, so the page never waits for email."""
     try:
-        await pickup_deadline_service.run_pickup_deadlines()
+        await pickup_deadline_service.run_pickup_deadlines(
+            defer=background_tasks.add_task if background_tasks else None
+        )
     except Exception as exc:
         print(f"WARNING: pickup deadline check failed: {exc}")
 
@@ -208,25 +257,59 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
         )
     it = reserved_item
 
-    # Hold credits immediately so balance reflects the request
+    # Hold credits immediately so balance reflects the request. Tied to this
+    # request, so the buyer is only ever charged once for it. A follow-up is
+    # saved first, so a hold on a request that never gets created is always
+    # given back, whatever fails below.
+    hold_reference = _hold_reference(new_request_id)
+    hold_refund_reference = _hold_refund_reference(new_request_id)
+    hold_refund_description = (
+        f"Credits refunded after failed swap request creation for item: {it.get('title')}"
+    )
     try:
-        await credit_service.deduct_credits(
+        await credit_followup_service.record_release_hold(
             user_id=user_id,
             amount=credits_required,
-            transaction_type=TRANSACTION_TYPE_SWAP_DEBIT,
-            description=f"Credits held for swap request of item: {it.get('title')}",
+            request_id=new_request_id,
+            item_id=item_id,
+            hold_reference=hold_reference,
+            refund_reference=hold_refund_reference,
+            description=hold_refund_description,
         )
-    except ValueError as exc:
-        # Release reservation and surface the error
-        it["status"] = "available"
-        await storage_service.upsert_item(it)
-        raise HTTPException(status_code=402, detail=str(exc))
     except Exception as exc:
         it["status"] = "available"
         await storage_service.upsert_item(it)
         raise HTTPException(
             status_code=500, detail="Failed to hold credits for request"
         ) from exc
+    try:
+        await credit_service.deduct_credits(
+            user_id=user_id,
+            amount=credits_required,
+            transaction_type=TRANSACTION_TYPE_SWAP_DEBIT,
+            description=f"Credits held for swap request of item: {it.get('title')}",
+            reference_id=hold_reference,
+        )
+    except ValueError as exc:
+        # Release reservation and surface the error
+        await credit_followup_service.clear(hold_refund_reference)
+        it["status"] = "available"
+        await storage_service.upsert_item(it)
+        raise HTTPException(status_code=402, detail=str(exc))
+    except Exception as exc:
+        applied = await _credit_was_applied(user_id, hold_reference)
+        if applied is not True:
+            if applied is False:
+                await credit_followup_service.clear(hold_refund_reference)
+            # If unknown, the saved follow-up gives the hold back if it was taken.
+            it["status"] = "available"
+            await storage_service.upsert_item(it)
+            raise HTTPException(
+                status_code=500, detail="Failed to hold credits for request"
+            ) from exc
+        # The credits were taken even though the call reported an error (for
+        # example a lost reply), so the request goes ahead.
+        print(f"WARNING: hold for request {new_request_id} reported an error after it was made: {exc}")
 
     # Create swap request; if anything fails, refund the held credits
     try:
@@ -237,30 +320,53 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
             owner_id=item_owner_id,
             request_id=new_request_id,
         )
-    except Exception:
+    except Exception as create_exc:
+        # The request may have been saved even though the call reported an
+        # error (a lost reply), so look it up before undoing anything.
         try:
-            await credit_service.refund_credits(
-                user_id=user_id,
-                amount=credits_required,
-                description=(
-                    f"Credits refunded after failed swap request creation for item: "
-                    f"{it.get('title')}"
-                ),
-            )
-        except Exception as refund_exc:
-            # Surface a clear failure so we don't silently lose credits
+            existing = await swap_service.get_swap_request(new_request_id)
+        except Exception as lookup_exc:
+            # Can't tell: keep the hold and the reservation. The saved
+            # follow-up settles it on the next job run, giving both back only
+            # if the request doesn't exist.
+            print(f"WARNING: could not check whether request {new_request_id} was saved: {lookup_exc}")
             raise HTTPException(
                 status_code=500,
                 detail=(
-                    "Swap request failed and refund could not be processed. "
-                    "Please contact support."
+                    "We couldn't confirm your request. If it wasn't saved, your "
+                    "credits will be returned within a few minutes."
                 ),
-            ) from refund_exc
+            ) from create_exc
+        if existing:
+            print(f"WARNING: request {new_request_id} was saved but reported an error: {create_exc}")
+            swap_request = existing
+        else:
+            # Not saved: put the item back (only this request's reservation)
+            # and give the hold back.
+            try:
+                await storage_service.release_item_reservation(item_id, new_request_id)
+            except Exception as release_exc:
+                print(f"WARNING: could not release item {item_id}; the job will: {release_exc}")
+            try:
+                await credit_service.refund_credits(
+                    user_id=user_id,
+                    amount=credits_required,
+                    description=hold_refund_description,
+                    reference_id=hold_refund_reference,
+                )
+            except Exception as refund_exc:
+                # The saved follow-up gives the credits back on the next job run.
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "Swap request failed. Your credits will be returned within a few minutes."
+                    ),
+                ) from refund_exc
+            await credit_followup_service.clear(hold_refund_reference)
+            raise create_exc
 
-        # Revert item status to available since reservation failed downstream
-        it["status"] = "available"
-        await storage_service.upsert_item(it)
-        raise
+    # The request exists, so its hold stands; the follow-up isn't needed.
+    await credit_followup_service.clear(hold_refund_reference)
 
     # Email the owner after the response, so email never slows or fails the request
     background_tasks.add_task(
@@ -303,7 +409,9 @@ async def request_swap(item_id: str, request: Request, background_tasks: Backgro
 @router.post(
     "/items/{item_id}/requests/{request_id}/approve", status_code=status.HTTP_200_OK
 )
-async def approve_swap(item_id: str, request_id: str, request: Request):
+async def approve_swap(
+    item_id: str, request_id: str, request: Request, background_tasks: BackgroundTasks
+):
     """Approve a swap request. Only the item owner can approve."""
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
@@ -360,21 +468,35 @@ async def approve_swap(item_id: str, request_id: str, request: Request):
     # Cancel other pending requests for this item
     await swap_service.cancel_other_pending_requests(item_id, request_id)
 
-    # Create notification for the requester
-    owner = await get_user_by_id(item_owner_id)
-    owner_name = owner.get("username", "Someone") if owner else "Someone"
-    await notification_service.create_notification(
-        user_id=requester_id,
-        event_type="approved",
-        request_id=request_id,
+    # Email the buyer after the response; a failed email never changes the swap.
+    background_tasks.add_task(
+        activity_emails.send_request_approved_email,
+        buyer_id=requester_id,
+        owner_id=item_owner_id,
         item_id=item_id,
-        metadata={
-            "item_title": it.get("title", "Unknown Item"),
-            "other_user_id": item_owner_id,
-            "other_user_name": owner_name,
-            "status": "approved",
-        },
+        item_title=it.get("title") or "your item",
+        credits=swap_request.get("credits_required", 1.0),
     )
+
+    # The change is saved; a failed notification must not report an error
+    # (the buyer's email is already queued and still goes out).
+    try:
+        owner = await get_user_by_id(item_owner_id)
+        owner_name = owner.get("username", "Someone") if owner else "Someone"
+        await notification_service.create_notification(
+            user_id=requester_id,
+            event_type="approved",
+            request_id=request_id,
+            item_id=item_id,
+            metadata={
+                "item_title": it.get("title", "Unknown Item"),
+                "other_user_id": item_owner_id,
+                "other_user_name": owner_name,
+                "status": "approved",
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} approved but buyer notification failed: {exc}")
 
     return {
         "status": "approved",
@@ -387,7 +509,9 @@ async def approve_swap(item_id: str, request_id: str, request: Request):
 @router.post(
     "/items/{item_id}/requests/{request_id}/reject", status_code=status.HTTP_200_OK
 )
-async def reject_swap(item_id: str, request_id: str, request: Request):
+async def reject_swap(
+    item_id: str, request_id: str, request: Request, background_tasks: BackgroundTasks
+):
     """Reject a swap request. Only the item owner can reject."""
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
@@ -421,10 +545,33 @@ async def reject_swap(item_id: str, request_id: str, request: Request):
     requester_id = swap_request.get("requester_id")
     credits_required = swap_request.get("credits_required", 1.0)
 
+    refund_reference = _hold_refund_reference(request_id)
+    refund_description = f"Credits refunded for rejected swap request of item: {it.get('title')}"
+    declined_email = {
+        "buyer_id": requester_id,
+        "owner_id": item_owner_id,
+        "item_title": it.get("title") or "your item",
+        "credits": credits_required,
+    }
+
     # Guarded status change first, so a reject racing a cancel can only
-    # refund once.
+    # refund once. The refund owed is saved with it, so it's finished even if
+    # everything below fails.
     rejected = await swap_service.transition_swap_request(
-        request_id, SwapRequestStatus.PENDING.value, SwapRequestStatus.REJECTED.value
+        request_id,
+        SwapRequestStatus.PENDING.value,
+        SwapRequestStatus.REJECTED.value,
+        {
+            "credit_due": credit_followup_service.credit_due(
+                requester_id,
+                credits_required,
+                refund_reference,
+                TRANSACTION_TYPE_CREDIT_ADD,
+                refund_description,
+                email="send_request_declined_email",
+                email_kwargs=declined_email,
+            )
+        },
     )
     if not rejected:
         raise HTTPException(
@@ -432,23 +579,34 @@ async def reject_swap(item_id: str, request_id: str, request: Request):
         )
 
     # Refund the credits that were held when request was made
-    try:
-        await credit_service.refund_credits(
+    refunded = await _make_owed_credit_change(
+        request_id,
+        refund_reference,
+        lambda: credit_service.refund_credits(
             user_id=requester_id,
             amount=credits_required,
             transaction_type=TRANSACTION_TYPE_CREDIT_ADD,
-            description=f"Credits refunded for rejected swap request of item: {it.get('title')}",
-        )
-    except Exception as exc:
+            description=refund_description,
+            reference_id=refund_reference,
+        ),
+        requester_id,
+    )
+    if refunded is False:
         # Refund failed: put the request back to pending so it can be retried.
-        await swap_service.transition_swap_request(
+        await swap_service.update_swap_request_where(
             request_id,
-            SwapRequestStatus.REJECTED.value,
-            SwapRequestStatus.PENDING.value,
+            {"status": SwapRequestStatus.REJECTED.value},
+            {"status": SwapRequestStatus.PENDING.value},
+            ["credit_due"],
         )
         raise HTTPException(
             status_code=500, detail="Could not refund the credits. Please try again."
-        ) from exc
+        )
+
+    # Email the buyer after the response, now the decline and refund are saved.
+    # If the refund isn't confirmed yet, the scheduled job sends it once it is.
+    if refunded and await credit_followup_service.clear_credit_due(request_id, refund_reference):
+        background_tasks.add_task(activity_emails.send_request_declined_email, **declined_email)
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)
@@ -457,22 +615,26 @@ async def reject_swap(item_id: str, request_id: str, request: Request):
         it["status"] = "available"
         await storage_service.upsert_item(it)
 
-    # Create notification for the requester
-    requester_id = swap_request.get("requester_id")
-    owner = await get_user_by_id(item_owner_id)
-    owner_name = owner.get("username", "Someone") if owner else "Someone"
-    await notification_service.create_notification(
-        user_id=requester_id,
-        event_type="rejected",
-        request_id=request_id,
-        item_id=item_id,
-        metadata={
-            "item_title": it.get("title", "Unknown Item"),
-            "other_user_id": item_owner_id,
-            "other_user_name": owner_name,
-            "status": "rejected",
-        },
-    )
+    # The change is saved; a failed notification must not report an error
+    # (the buyer's email is already queued and still goes out).
+    try:
+        requester_id = swap_request.get("requester_id")
+        owner = await get_user_by_id(item_owner_id)
+        owner_name = owner.get("username", "Someone") if owner else "Someone"
+        await notification_service.create_notification(
+            user_id=requester_id,
+            event_type="rejected",
+            request_id=request_id,
+            item_id=item_id,
+            metadata={
+                "item_title": it.get("title", "Unknown Item"),
+                "other_user_id": item_owner_id,
+                "other_user_name": owner_name,
+                "status": "rejected",
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: swap {request_id} rejected but buyer notification failed: {exc}")
 
     return {
         "status": "rejected",
@@ -516,12 +678,26 @@ async def cancel_swap(item_id: str, request: Request):
     # Refund credits to requester since they're cancelling
     credits_required = swap_request.get("credits_required", 1.0)
 
+    cancel_id = swap_request.get("id")
+    refund_reference = _hold_refund_reference(cancel_id)
+    refund_description = f"Credits refunded for cancelled swap request of item: {it.get('title')}"
+
     # Guarded status change first, so a cancel racing a reject or approve can
-    # only refund once (and never refunds an approved swap).
+    # only refund once (and never refunds an approved swap). The refund owed
+    # is saved with it, so it's finished even if everything below fails.
     cancelled = await swap_service.transition_swap_request(
-        swap_request.get("id"),
+        cancel_id,
         SwapRequestStatus.PENDING.value,
         SwapRequestStatus.CANCELLED.value,
+        {
+            "credit_due": credit_followup_service.credit_due(
+                user_id,
+                credits_required,
+                refund_reference,
+                TRANSACTION_TYPE_CREDIT_ADD,
+                refund_description,
+            )
+        },
     )
     if not cancelled:
         raise HTTPException(
@@ -529,22 +705,30 @@ async def cancel_swap(item_id: str, request: Request):
         )
 
     # Refund the credits that were held when request was made
-    try:
-        await credit_service.refund_credits(
+    refunded = await _make_owed_credit_change(
+        cancel_id,
+        refund_reference,
+        lambda: credit_service.refund_credits(
             user_id=user_id,
             amount=credits_required,
-            description=f"Credits refunded for cancelled swap request of item: {it.get('title')}",
-        )
-    except Exception as exc:
+            description=refund_description,
+            reference_id=refund_reference,
+        ),
+        user_id,
+    )
+    if refunded is False:
         # Refund failed: put the request back to pending so it can be retried.
-        await swap_service.transition_swap_request(
-            swap_request.get("id"),
-            SwapRequestStatus.CANCELLED.value,
-            SwapRequestStatus.PENDING.value,
+        await swap_service.update_swap_request_where(
+            cancel_id,
+            {"status": SwapRequestStatus.CANCELLED.value},
+            {"status": SwapRequestStatus.PENDING.value},
+            ["credit_due"],
         )
         raise HTTPException(
             status_code=500, detail="Could not refund the credits. Please try again."
-        ) from exc
+        )
+    if refunded:
+        await credit_followup_service.clear_credit_due(cancel_id, refund_reference)
 
     # Check if there are any other pending requests for this item
     pending_requests = await swap_service.get_pending_requests_for_item(item_id)
@@ -581,7 +765,9 @@ async def cancel_swap(item_id: str, request: Request):
 
 
 @router.post("/requests/{request_id}/confirm", status_code=status.HTTP_200_OK)
-async def confirm_swap(request_id: str, request: Request):
+async def confirm_swap(
+    request_id: str, request: Request, background_tasks: BackgroundTasks
+):
     """Buyer confirms they have the item ("Got it").
 
     Pays the owner the held credits, marks the request completed and the item
@@ -612,26 +798,47 @@ async def confirm_swap(request_id: str, request: Request):
     if not owner_id:
         raise HTTPException(status_code=400, detail="Could not find the item owner")
 
+    credits_required = swap_request.get("credits_required", 1.0)
+    item_title = (it or {}).get("title", "Unknown Item")
+    payout_reference = _payout_reference(request_id)
+    payout_description = f"Credits received from completed swap of item: {item_title}"
+    released_email = {
+        "owner_id": owner_id,
+        "buyer_id": user_id,
+        "item_title": item_title,
+        "credits": credits_required,
+    }
+
+    # The payout owed is saved with the status change, so it's finished even
+    # if everything below fails.
     completed = await swap_service.transition_swap_request(
         request_id,
         SwapRequestStatus.APPROVED.value,
         SwapRequestStatus.COMPLETED.value,
-        {"completed_at": datetime.now().isoformat()},
+        {
+            "completed_at": datetime.now().isoformat(),
+            "credit_due": credit_followup_service.credit_due(
+                owner_id,
+                credits_required,
+                payout_reference,
+                TRANSACTION_TYPE_SWAP_CREDIT,
+                payout_description,
+                email="send_credits_released_email",
+                email_kwargs=released_email,
+            ),
+        },
     )
     if not completed:
         # Another call (a second tap, or a decline) changed it first.
         raise HTTPException(status_code=400, detail="Swap request is not approved")
 
-    credits_required = swap_request.get("credits_required", 1.0)
-    item_title = (it or {}).get("title", "Unknown Item")
-
     async def _reopen_request():
         """Put the request back to approved so the buyer can tap Got it again."""
-        await swap_service.transition_swap_request(
+        await swap_service.update_swap_request_where(
             request_id,
-            SwapRequestStatus.COMPLETED.value,
-            SwapRequestStatus.APPROVED.value,
-            {"completed_at": None},
+            {"status": SwapRequestStatus.COMPLETED.value},
+            {"status": SwapRequestStatus.APPROVED.value, "completed_at": None},
+            ["credit_due"],
         )
 
     # The owner is paid last, so a failure in any earlier step can be undone
@@ -645,21 +852,34 @@ async def confirm_swap(request_id: str, request: Request):
                 status_code=500, detail="Could not complete the swap. Please try again."
             ) from exc
 
-    try:
-        await credit_service.add_credits(
+    # Tied to this swap, so the owner is only ever paid once for it. If the
+    # outcome isn't known, the swap stays completed (reopening it could let it
+    # be declined after the owner was paid) and the job finishes the payout.
+    paid = await _make_owed_credit_change(
+        request_id,
+        payout_reference,
+        lambda: credit_service.add_credits(
             user_id=owner_id,
             amount=credits_required,
             transaction_type=TRANSACTION_TYPE_SWAP_CREDIT,
-            description=f"Credits received from completed swap of item: {item_title}",
-        )
-    except Exception as exc:
+            description=payout_description,
+            reference_id=payout_reference,
+        ),
+        owner_id,
+    )
+    if paid is False:
         # Payment failed: undo the item and the request so nothing is half done.
         if it:
             await storage_service.upsert_item({**it, "status": "pending"})
         await _reopen_request()
         raise HTTPException(
             status_code=500, detail="Could not complete the swap. Please try again."
-        ) from exc
+        )
+
+    # Email the owner after the response, now the swap is completed and paid.
+    # If the payout isn't confirmed yet, the scheduled job sends it once it is.
+    if paid and await credit_followup_service.clear_credit_due(request_id, payout_reference):
+        background_tasks.add_task(activity_emails.send_credits_released_email, **released_email)
 
     # The swap is done and paid; a failed notification must not report an error.
     try:
@@ -692,7 +912,10 @@ async def confirm_swap(request_id: str, request: Request):
     "/requests/{request_id}/decline-at-pickup", status_code=status.HTTP_200_OK
 )
 async def decline_at_pickup(
-    request_id: str, body: DeclineAtPickupRequest, request: Request
+    request_id: str,
+    body: DeclineAtPickupRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
 ):
     """Buyer turns the item down at pickup ("Doesn't match").
 
@@ -834,6 +1057,14 @@ async def decline_at_pickup(
     # 3. Tell the owner, once: only the call that settled the decline does.
     owner_id = _resolve_owner_id(swap_request, it)
     if settled and owner_id:
+        background_tasks.add_task(
+            activity_emails.send_declined_at_pickup_email,
+            owner_id=owner_id,
+            buyer_id=user_id,
+            item_title=item_title,
+            reason_text=DECLINE_REASON_TEXT.get(reason, "not given"),
+            note=swap_request.get("decline_note"),
+        )
         try:
             buyer = await get_user_by_id(user_id)
             buyer_name = (buyer or {}).get("username", "Someone")
@@ -868,7 +1099,7 @@ async def decline_at_pickup(
 
 
 @router.get("/requests", status_code=status.HTTP_200_OK)
-async def get_swap_requests(request: Request):
+async def get_swap_requests(request: Request, background_tasks: BackgroundTasks = None):
     """Get swap requests for the authenticated user.
     Returns pending requests for items owned by the user (as owner)
     and all requests made by the user (as requester).
@@ -876,7 +1107,7 @@ async def get_swap_requests(request: Request):
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
 
-    await _run_pickup_deadlines_lazily()
+    await _run_pickup_deadlines_lazily(background_tasks)
 
     # Requests on my items that are still in progress (pending or approved)
     owner_requests = await swap_service.get_requests_for_owner(user_id)
@@ -909,11 +1140,11 @@ async def get_swap_requests(request: Request):
 
 
 @router.get("/history", status_code=status.HTTP_200_OK)
-async def get_swap_history(request: Request):
+async def get_swap_history(request: Request, background_tasks: BackgroundTasks = None):
     """Get swap history for the authenticated user: swaps that have ended."""
     user_id = auth_service.get_user_id_from_request(request)
 
-    await _run_pickup_deadlines_lazily()
+    await _run_pickup_deadlines_lazily(background_tasks)
 
     ended_swaps = await swap_service.get_ended_swaps_for_user(user_id)
 

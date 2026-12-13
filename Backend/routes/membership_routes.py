@@ -53,6 +53,7 @@ async def _grant_monthly_bonus_if_due(user: dict) -> dict:
     if last == current_month:
         return user
 
+    # Tied to the month, so two requests at once (or a retry) can't pay it twice.
     await credit_service.add_credits(
         user_id=user["id"],
         amount=bonus,
@@ -60,6 +61,7 @@ async def _grant_monthly_bonus_if_due(user: dict) -> dict:
         description=(
             f"Monthly bonus credits ({tier['name']} tier, {current_month})"
         ),
+        reference_id=f"membership_bonus:{current_month}",
     )
     await update_user(
         user["id"], {"membership_bonus_last_granted": current_month}

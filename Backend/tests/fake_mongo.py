@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
+from pymongo.errors import OperationFailure
 
 
 def _get_path(doc: Dict[str, Any], path: str):
@@ -47,6 +48,8 @@ def _matches_value(actual, cond) -> bool:
             if op == "$exists" and (actual is not None) != bool(arg):
                 return False
         return True
+    if isinstance(actual, list) and not isinstance(cond, list):
+        return cond in actual  # like Mongo: equality matches an array element
     return actual == cond
 
 
@@ -110,6 +113,14 @@ class FakeCollection:
             _set_path(doc, key, (_get_path(doc, key) or 0) + value)
         for key, value in update.get("$push", {}).items():
             _set_path(doc, key, list(_get_path(doc, key) or []) + [value])
+        for key, cond in update.get("$pull", {}).items():
+            current = _get_path(doc, key)
+            if isinstance(current, list):
+                if isinstance(cond, dict):
+                    keep = [v for v in current if not (isinstance(v, dict) and matches(v, cond))]
+                else:
+                    keep = [v for v in current if v != cond]
+                _set_path(doc, key, keep)
         for key in update.get("$unset", {}):
             parts = key.split(".")
             parent = _get_path(doc, ".".join(parts[:-1])) if len(parts) > 1 else doc
@@ -161,9 +172,28 @@ class FakeCollection:
         return "index"
 
 
+class _StandaloneClient:
+    """Like a local standalone MongoDB: sessions start, transactions don't."""
+
+    async def start_session(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def with_transaction(self, work):
+        raise OperationFailure(
+            "Transaction numbers are only allowed on a replica set member or mongos", code=20
+        )
+
+
 class FakeDB:
     def __init__(self):
         self._collections: Dict[str, FakeCollection] = {}
+        self.client = _StandaloneClient()
 
     def __getitem__(self, name) -> FakeCollection:
         return self._collections.setdefault(name, FakeCollection())

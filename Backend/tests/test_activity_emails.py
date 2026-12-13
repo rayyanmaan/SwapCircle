@@ -127,14 +127,17 @@ def test_a_failing_notification_does_not_fail_the_request(world, activity_email_
     activity_email_mock.assert_called_once()
 
 
-def test_approving_and_completing_send_no_activity_emails(world, activity_email_mock):
+def test_approving_and_completing_send_no_new_request_emails(world, activity_email_mock):
+    # Approving and Got it send swap update emails (test_swap_update_emails.py),
+    # never another new-request email.
     request_id = world.request_swap()
     activity_email_mock.reset_mock()
 
     world.approve(request_id)
     world.confirm(request_id)
 
-    activity_email_mock.assert_not_called()
+    subjects = [call.args[1] for call in activity_email_mock.call_args_list]
+    assert not any("wants your" in s for s in subjects)
 
 
 # ---- new messages ------------------------------------------------------------------

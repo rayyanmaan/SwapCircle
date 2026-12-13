@@ -1,5 +1,5 @@
-"""Activity emails: tell people about new swap requests, new messages and
-upcoming pickups.
+"""Activity emails: tell people about new swap requests, new messages,
+upcoming pickups and changes to their swaps.
 
 One function per email. Each one is meant to run as a FastAPI background task,
 so a slow or failing email never slows down or fails the request that caused
@@ -40,6 +40,10 @@ def _credits_phrase(amount) -> str:
     return f"{text} credit" if text == "1" else f"{text} credits"
 
 
+def _are(amount) -> str:
+    return "is" if _credits_phrase(amount).endswith(" credit") else "are"
+
+
 async def _send(to: Optional[str], subject: str, body: str) -> bool:
     """Send one email without blocking the server. Returns whether it went out."""
     if not to:
@@ -52,6 +56,26 @@ async def _send(to: Optional[str], subject: str, body: str) -> bool:
     except Exception as exc:
         log.error("Activity email failed to=%s subject=%s: %s", to, subject, exc)
         return False
+
+
+_background_tasks: set = set()
+
+
+def run_in_background(func, *args, **kwargs) -> None:
+    """Start an email send without waiting for it, for code with no request's
+    background tasks to hand it to. The task is kept until it finishes."""
+    task = asyncio.get_running_loop().create_task(func(*args, **kwargs))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+def _link(path: str) -> str:
+    return f"{settings.frontend_url}{path}"
+
+
+# Where swap update emails point: open swaps, or History once a swap has ended.
+SWAP_REQUESTS_PATH = "/profile?tab=swap-requests"
+HISTORY_PATH = "/profile?tab=history"
 
 
 # ---- the emails -------------------------------------------------------------
@@ -111,6 +135,105 @@ def pickup_hour_before_email(
     body = (
         f"Pickup in 1 hour at {spot} with {other_name}, at {clock}, for {item_title}.\n"
         f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+# ---- swap update emails -------------------------------------------------------
+
+
+def request_approved_email(owner_name: str, item_title: str, credits, link: str) -> tuple:
+    """Subject and body telling the buyer their request was approved."""
+    subject = f"Your request for {item_title} was approved"
+    body = (
+        f"{owner_name} approved your request for {item_title}. "
+        f"Your {_credits_phrase(credits)} {_are(credits)} on hold until you tap Got it at pickup. "
+        f"Agree a pickup time and place with {owner_name}:\n"
+        f"{link}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def request_declined_email(owner_name: str, item_title: str, credits) -> tuple:
+    """Subject and body telling the buyer the owner declined their request."""
+    subject = f"Your request for {item_title} was declined"
+    body = (
+        f"{owner_name} declined your request for {item_title}. "
+        f"Your {_credits_phrase(credits)} {_are(credits)} back.\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def credits_released_email(buyer_name: str, item_title: str, credits) -> tuple:
+    """Subject and body telling the owner the buyer tapped Got it."""
+    subject = f"You received {_credits_phrase(credits)} for {item_title}"
+    body = (
+        f"{buyer_name} tapped Got it for {item_title}, so the "
+        f"{_credits_phrase(credits)} {_are(credits)} now yours.\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def declined_at_pickup_email(
+    buyer_name: str, item_title: str, reason_text: str, note: Optional[str] = None
+) -> tuple:
+    """Subject and body telling the owner the buyer declined at pickup."""
+    subject = f"{buyer_name} declined {item_title} at pickup"
+    note_line = f"\n\"{note}\"" if note else ""
+    body = (
+        f"{buyer_name} declined {item_title} at pickup. Reason: {reason_text}.{note_line}\n"
+        f"Your item is listed again.\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def swap_expired_email(item_title: str, is_owner: bool, credits=None) -> tuple:
+    """Subject and body telling one person their swap expired."""
+    subject = f"Your swap for {item_title} expired"
+    outcome = (
+        "Your item is listed again."
+        if is_owner
+        else f"Your {_credits_phrase(credits)} {_are(credits)} back."
+    )
+    body = (
+        f"Your swap for {item_title} expired because no pickup was agreed in time. "
+        f"{outcome}\n"
+        f"{_link(HISTORY_PATH)}\n\n"
+        f"{FOOTER}"
+    )
+    return subject, body
+
+
+def _when(moment: datetime) -> str:
+    """"2:00 PM on Thu 14 Jan"."""
+    hour = moment.hour % 12 or 12
+    meridiem = "AM" if moment.hour < 12 else "PM"
+    return f"{hour}:{moment:%M} {meridiem} on {moment:%a} {moment.day} {moment:%b}"
+
+
+def deadline_tomorrow_email(
+    item_title: str, pickup_by: datetime, is_owner: bool, credits=None
+) -> tuple:
+    """Subject and body telling one person to agree a pickup before the swap expires."""
+    subject = f"Agree a pickup for {item_title} by tomorrow"
+    outcome = (
+        "your item is listed again"
+        if is_owner
+        else f"your {_credits_phrase(credits)} come{'s' if _are(credits) == 'is' else ''} back"
+    )
+    body = (
+        f"No pickup is agreed for {item_title} yet. If you don't agree one by "
+        f"{_when(pickup_by)}, the swap expires and {outcome}. "
+        f"Suggest a time and place in the chat.\n"
+        f"{_link(SWAP_REQUESTS_PATH)}\n\n"
         f"{FOOTER}"
     )
     return subject, body
@@ -183,4 +306,97 @@ async def send_pickup_reminder_email(
         return await _send((recipient or {}).get("email"), subject, body)
     except Exception as exc:
         log.error("Pickup reminder email failed for %s: %s", recipient_id, exc)
+        return False
+
+
+async def send_request_approved_email(
+    buyer_id: str, owner_id: str, item_id: str, item_title: str, credits
+) -> bool:
+    """Email the buyer that the owner approved their request.
+
+    Links to their conversation about the item, or to the item if they
+    haven't started one.
+    """
+    try:
+        buyer = await user_service.get_user_by_id(buyer_id)
+        owner = await user_service.get_user_by_id(owner_id)
+        conversation = await conversation_service.find_conversation(item_id, buyer_id)
+        path = f"/messages/{conversation['id']}" if conversation else f"/product/{item_id}"
+        subject, body = request_approved_email(_name(owner), item_title, credits, _link(path))
+        return await _send((buyer or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Request approved email failed for buyer %s: %s", buyer_id, exc)
+        return False
+
+
+async def send_request_declined_email(
+    buyer_id: str, owner_id: str, item_title: str, credits
+) -> bool:
+    """Email the buyer that the owner declined their request."""
+    try:
+        buyer = await user_service.get_user_by_id(buyer_id)
+        owner = await user_service.get_user_by_id(owner_id)
+        subject, body = request_declined_email(_name(owner), item_title, credits)
+        return await _send((buyer or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Request declined email failed for buyer %s: %s", buyer_id, exc)
+        return False
+
+
+async def send_credits_released_email(
+    owner_id: str, buyer_id: str, item_title: str, credits
+) -> bool:
+    """Email the owner that the buyer tapped Got it and the credits are theirs."""
+    try:
+        owner = await user_service.get_user_by_id(owner_id)
+        buyer = await user_service.get_user_by_id(buyer_id)
+        subject, body = credits_released_email(_name(buyer), item_title, credits)
+        return await _send((owner or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Credits released email failed for owner %s: %s", owner_id, exc)
+        return False
+
+
+async def send_declined_at_pickup_email(
+    owner_id: str,
+    buyer_id: str,
+    item_title: str,
+    reason_text: str,
+    note: Optional[str] = None,
+) -> bool:
+    """Email the owner that the buyer declined the item at pickup, with the reason."""
+    try:
+        owner = await user_service.get_user_by_id(owner_id)
+        buyer = await user_service.get_user_by_id(buyer_id)
+        subject, body = declined_at_pickup_email(_name(buyer), item_title, reason_text, note)
+        return await _send((owner or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Declined at pickup email failed for owner %s: %s", owner_id, exc)
+        return False
+
+
+async def send_swap_expired_email(
+    recipient_id: str, item_title: str, is_owner: bool, credits=None
+) -> bool:
+    """Email the buyer (credits back) or the owner (item listed again) that
+    their swap expired."""
+    try:
+        recipient = await user_service.get_user_by_id(recipient_id)
+        subject, body = swap_expired_email(item_title, is_owner, credits)
+        return await _send((recipient or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Swap expired email failed for %s: %s", recipient_id, exc)
+        return False
+
+
+async def send_deadline_tomorrow_email(
+    recipient_id: str, item_title: str, pickup_by: datetime, is_owner: bool, credits=None
+) -> bool:
+    """Email one person that their swap expires within a day unless a pickup is agreed."""
+    try:
+        recipient = await user_service.get_user_by_id(recipient_id)
+        subject, body = deadline_tomorrow_email(item_title, pickup_by, is_owner, credits)
+        return await _send((recipient or {}).get("email"), subject, body)
+    except Exception as exc:
+        log.error("Deadline email failed for %s: %s", recipient_id, exc)
         return False

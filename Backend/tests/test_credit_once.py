@@ -63,20 +63,22 @@ def test_a_ledger_entry_alone_does_not_count_as_refunded(db):
 
 
 def test_a_failed_ledger_write_is_finished_by_a_retry_without_paying_again(db):
+    """The refund was made but its ledger entry couldn't be written: the call
+    still succeeds (the entry stays pending on the user), and a retry writes
+    the entry without paying again."""
     user_id = _user(db)
-    real_record = credit_service._record_transaction
+    real_insert = db["transactions"].insert_one
 
-    async def fail_once(*args, **kwargs):
+    async def down(*args, **kwargs):
         raise RuntimeError("ledger down")
 
-    with patch.object(credit_service, "_record_transaction", side_effect=fail_once):
-        with pytest.raises(RuntimeError):
-            asyncio.run(_refund(user_id))
+    db["transactions"].insert_one = down
+    assert asyncio.run(_refund(user_id)) == 10.0
     assert _balance(db, user_id) == 10.0
     assert _ledger(db) == []
 
-    with patch.object(credit_service, "_record_transaction", side_effect=real_record):
-        asyncio.run(_refund(user_id))
+    db["transactions"].insert_one = real_insert
+    asyncio.run(_refund(user_id))
 
     assert _balance(db, user_id) == 10.0
     assert len(_ledger(db)) == 1

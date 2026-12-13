@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Depends, Header
 from typing import Optional
 from pydantic import BaseModel
-from services import credit_service, auth_service
+from services import credit_service, credit_followup_service, auth_service
 from models.transaction_model import TransactionCreate, TransactionOut
 from config_defaults.credit_config import CREDIT_PACKS, get_pack
 from utils.constants import TRANSACTION_TYPE_TOPUP
@@ -97,6 +97,15 @@ async def list_credit_packs():
     return {"packs": list(CREDIT_PACKS.values())}
 
 
+async def _credit_was_applied(user_id: str, reference_id: str) -> Optional[bool]:
+    """True or False, or None when it can't be checked."""
+    try:
+        return bool(await credit_service.credit_reference_applied(user_id, reference_id))
+    except Exception as exc:
+        print(f"WARNING: could not check credit change {reference_id}: {exc}")
+        return None
+
+
 @router.post("/topup")
 async def topup_credits(
     payload: TopupRequest,
@@ -126,16 +135,48 @@ async def topup_credits(
     if not payment_result["success"]:
         raise HTTPException(status_code=400, detail=payment_result["error"])
 
+    # Tied to this payment, so a paid top-up adds its credits exactly once.
+    # The payment went through, so a follow-up is saved before the credits
+    # are added: if anything below fails, the scheduled job adds them.
+    payment_id = payment_result.get("transaction_id")
+    reference_id = f"topup:{payment_id}" if payment_id else None
+    description = f"Top-up: {pack['credits']} credits for ${pack['price_usd']:.2f}"
+    followup_saved = False
+    if reference_id:
+        try:
+            await credit_followup_service.record_add(
+                user_id=user_id,
+                amount=float(pack["credits"]),
+                reference_id=reference_id,
+                transaction_type=TRANSACTION_TYPE_TOPUP,
+                description=description,
+            )
+            followup_saved = True
+        except Exception as exc:
+            print(f"ERROR: could not save top-up follow-up {reference_id}: {exc}")
     try:
-        new_balance = await credit_service.add_credits(
-            user_id=user_id,
-            amount=float(pack["credits"]),
-            transaction_type=TRANSACTION_TYPE_TOPUP,
-            description=(
-                f"Top-up: {pack['credits']} credits "
-                f"for ${pack['price_usd']:.2f}"
-            ),
-        )
+        try:
+            new_balance = await credit_service.add_credits(
+                user_id=user_id,
+                amount=float(pack["credits"]),
+                transaction_type=TRANSACTION_TYPE_TOPUP,
+                description=description,
+                reference_id=reference_id,
+            )
+        except Exception as exc:
+            if reference_id and await _credit_was_applied(user_id, reference_id):
+                # Added even though the call reported an error (a lost reply).
+                print(f"WARNING: top-up {reference_id} reported an error after it was made: {exc}")
+                new_balance = await credit_service.get_user_balance(user_id)
+            elif followup_saved:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Your payment went through. Your credits will be added in a few minutes.",
+                ) from exc
+            else:
+                raise
+        if followup_saved:
+            await credit_followup_service.clear(reference_id)
         return {
             "user_id": user_id,
             "pack": pack,
@@ -143,6 +184,8 @@ async def topup_credits(
             "new_balance": new_balance,
             "transaction_id": payment_result.get("transaction_id"),
         }
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
