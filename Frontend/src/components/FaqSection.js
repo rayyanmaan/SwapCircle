@@ -5,23 +5,35 @@ import { useState } from 'react';
 const FAQS = [
   {
     q: 'How do credits work?',
-    a: 'You earn one credit for every item you list. Spend credits to claim pieces from other students — no cash changes hands.',
+    a: 'You get 1 credit for every item you list. Each listing costs between 1 and 15 credits, set by the person who listed it. When you get an item, its credits go to the person who gave it.',
+  },
+  {
+    q: 'What happens to my credits when I request an item?',
+    a: 'They are held, not spent. The owner only gets them when you tap Got it at pickup. If the owner declines, you cancel before they approve, the swap expires, or you turn the item down at pickup, you get them back.',
+  },
+  {
+    q: 'How does pickup work?',
+    a: 'Once the owner approves, either of you suggests a time and place in chat, up to 7 days after approval, and the other accepts or suggests another. If no pickup is agreed within 3 days, the swap expires and the credits go back. My swaps shows where every swap is up to.',
+  },
+  {
+    q: "What if the item isn't what I expected?",
+    a: "Check it at pickup. If it's the wrong size, damaged, not as pictured, or something else is off, tap Doesn't match and pick a reason. You get your credits back and the item is listed again.",
   },
   {
     q: 'Does it cost anything?',
-    a: 'Swapping is free. You only ever trade credits, which you earn by listing your own clothes. Optional membership tiers add extra perks.',
+    a: 'Swapping is free on the Swapper plan, with up to 10 listings and 10 swap requests a month. Curator and Circle raise those limits and add bonus credits every month, and Circle members can also sell for cash. If you run low, you can top up with a credit pack.',
   },
   {
-    q: 'How do I get an item after a swap?',
-    a: 'Once a swap is confirmed, you arrange pickup or delivery directly with the other student — usually somewhere on campus.',
+    q: 'Why do I have to verify my email?',
+    a: 'You can log in once your email is verified. It keeps accounts real, so you know who you are meeting at pickup.',
   },
   {
     q: 'What condition should items be in?',
-    a: 'Anything clean and wearable. Just describe the condition honestly when you list — from like-new to gently used.',
+    a: 'Anything clean and wearable. Describe the condition honestly when you list, from like new to gently used. Buyers can turn an item down at pickup if it is not as described.',
   },
   {
     q: 'Is SwapCircle only for my campus?',
-    a: 'You can browse everything, but swaps work best within your own campus community where pickup is easy.',
+    a: 'You can browse everything, but pickup happens in person, so swaps work best with students on your own campus.',
   },
 ];
 
@@ -50,7 +62,7 @@ function FaqItem({ item, isOpen, onToggle }) {
       </button>
       <div
         className="overflow-hidden transition-all duration-300 ease-out"
-        style={{ maxHeight: isOpen ? '200px' : '0', opacity: isOpen ? 1 : 0 }}
+        style={{ maxHeight: isOpen ? '320px' : '0', opacity: isOpen ? 1 : 0 }}
       >
         <p className="text-ink-soft leading-relaxed pb-5 pr-14 max-w-2xl">{item.a}</p>
       </div>
