@@ -122,6 +122,7 @@ class SwapWorld:
             "database.connection.get_db": lambda: db,
             "services.conversation_service.get_db": lambda: db,
             "services.credit_followup_service.get_db": lambda: db,
+            "services.rating_service.get_db": lambda: db,
             "services.auth_service.get_user_id_from_request": self._auth,
         }
         for target, fn in targets.items():

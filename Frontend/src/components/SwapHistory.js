@@ -4,9 +4,17 @@ import { useState, useEffect } from 'react';
 import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { useAuth } from '@/contexts/AuthContext';
-import { ArrowUpRight, ArrowDownLeft } from '@/components/icons';
+import { ArrowUpRight, ArrowDownLeft, Check } from '@/components/icons';
 import { declineReasonText } from '@/utils/declineReasons';
 import { expiredText } from '@/utils/pickupDeadline';
+import ReviewModal from './ReviewModal';
+
+const ownerIdOfSwap = (s) => s.owner_id || s.item?.owner_id;
+
+/** A completed swap I haven't reviewed yet. */
+function needsReview(swap) {
+  return swap.status === 'completed' && swap.reviewed_by_me !== true;
+}
 
 export default function SwapHistory() {
   const { user } = useAuth();
@@ -14,6 +22,16 @@ export default function SwapHistory() {
   const [activeTab, setActiveTab] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // The review prompt for one completed swap: { requestId, otherName }
+  const [reviewing, setReviewing] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  // The other person in the swap, as the review prompt names them.
+  const otherPersonName = (swap) => {
+    const isGiven = ownerIdOfSwap(swap) === user?.id;
+    const other = isGiven ? swap.requester : swap.owner;
+    return other?.full_name || other?.username || (isGiven ? 'the buyer' : 'the owner');
+  };
 
   useEffect(() => {
     const fetchSwapHistory = async () => {
@@ -34,6 +52,30 @@ export default function SwapHistory() {
       fetchSwapHistory();
     }
   }, [user]);
+
+  // A review_prompt notification opens History with ?review=<swap id>: open
+  // that swap's prompt once History has loaded, if it still needs a review.
+  useEffect(() => {
+    if (loading || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const requestId = params.get('review');
+    if (!requestId) return;
+    const swap = swapHistory.find((s) => s.id === requestId);
+    if (swap && needsReview(swap)) {
+      setReviewing({ requestId, otherName: otherPersonName(swap) });
+    }
+    // Opened once; a refresh shouldn't open it again.
+    params.delete('review');
+    const query = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+
+  const markReviewed = (requestId) => {
+    setSwapHistory((swaps) =>
+      swaps.map((s) => (s.id === requestId ? { ...s, reviewed_by_me: true } : s))
+    );
+  };
 
   if (loading) {
     return (
@@ -66,7 +108,7 @@ export default function SwapHistory() {
   // "Given Away" = user is the item owner (they posted the item that was swapped)
   // "Received" = user is the requester (they requested the item and confirmed pickup)
   // owner_id comes from the swap itself, so it still works if the item was deleted.
-  const ownerIdOf = (s) => s.owner_id || s.item?.owner_id;
+  const ownerIdOf = ownerIdOfSwap;
   const givenSwaps = swapHistory.filter(s => ownerIdOf(s) === user?.id);
   const receivedSwaps = swapHistory.filter(s => s.requester_id === user?.id);
 
@@ -78,6 +120,24 @@ export default function SwapHistory() {
 
   return (
     <div className="space-y-4">
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-4 p-4 bg-ok-wash border border-ok/30 text-ok"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Check className="w-4 h-4" /> {notice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="microlabel text-ok hover:opacity-70"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="swap-history-tabs inline-flex rounded-md overflow-hidden bg-white border border-swapcircle mb-4" role="tablist" aria-label="Swap history tabs">
         <button
@@ -209,20 +269,45 @@ export default function SwapHistory() {
                   )}
                 </div>
 
-                {/* View Item Link */}
-                {swap.item?.id && (
-                  <a
-                    href={`/product/${swap.item.id}`}
-                    className="text-swapcircle-primary hover:underline text-sm"
-                  >
-                    View Item →
-                  </a>
-                )}
+                <div className="flex flex-wrap items-center gap-4">
+                  {/* View Item Link */}
+                  {swap.item?.id && (
+                    <a
+                      href={`/product/${swap.item.id}`}
+                      className="text-swapcircle-primary hover:underline text-sm"
+                    >
+                      View Item →
+                    </a>
+                  )}
+                  {needsReview(swap) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReviewing({ requestId: swap.id, otherName: otherPersonName(swap) })
+                      }
+                      className="btn-secondary text-sm py-1.5 px-3"
+                    >
+                      Leave a review
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
         );
       })}
+
+      <ReviewModal
+        isOpen={!!reviewing}
+        swapRequestId={reviewing?.requestId}
+        otherName={reviewing?.otherName}
+        onClose={() => setReviewing(null)}
+        onReviewed={(review) => {
+          markReviewed(reviewing.requestId);
+          setReviewing(null);
+          if (!review?.alreadyReviewed) setNotice('Thanks, your review is posted.');
+        }}
+      />
     </div>
   );
 }

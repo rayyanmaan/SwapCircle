@@ -157,6 +157,31 @@ class FakeCollection:
             return copy.deepcopy(new_doc)
         return None
 
+    def aggregate(self, pipeline, *args, **kwargs):
+        """Just enough aggregation for the tests: $match, then $group by a
+        field (or None) with {"$sum": 1} or {"$sum": "$field"} accumulators."""
+        docs = [copy.deepcopy(d) for d in self.docs]
+        for stage in pipeline:
+            if "$match" in stage:
+                docs = [d for d in docs if matches(d, stage["$match"])]
+            elif "$group" in stage:
+                spec = stage["$group"]
+                key_expr = spec["_id"]
+                groups: Dict[Any, Dict[str, Any]] = {}
+                for d in docs:
+                    key = _get_path(d, key_expr[1:]) if isinstance(key_expr, str) else key_expr
+                    group = groups.setdefault(key, {"_id": key})
+                    for name, acc in spec.items():
+                        if name == "_id":
+                            continue
+                        value = acc["$sum"]
+                        add = _get_path(d, value[1:]) if isinstance(value, str) else value
+                        group[name] = group.get(name, 0) + (add or 0)
+                docs = list(groups.values())
+            else:
+                raise NotImplementedError(f"FakeCollection.aggregate: {stage}")
+        return FakeCursor(docs)
+
     async def count_documents(self, query=None, *args, **kwargs):
         return sum(1 for d in self.docs if matches(d, query))
 

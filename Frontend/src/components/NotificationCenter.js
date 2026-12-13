@@ -27,6 +27,8 @@ export default function NotificationCenter() {
         return 'swap-requests';
       case 'swap_completed':
         return 'history';
+      case 'review_prompt':
+        return 'history';
       case 'declined_at_pickup':
         // The decline and its reason are kept in History for both people.
         return 'history';
@@ -59,6 +61,11 @@ export default function NotificationCenter() {
     // Size migration notices open the item's edit page to pick a listed size.
     if (notification.event_type === 'size_update_needed' && notification.item_id) {
       router.push(`/product/${notification.item_id}/edit`);
+      return;
+    }
+    // A review prompt opens History with that swap's review prompt open.
+    if (notification.event_type === 'review_prompt' && notification.request_id) {
+      router.push(`/profile?tab=history&review=${encodeURIComponent(notification.request_id)}`);
       return;
     }
     const tab = getProfileTabForEvent(notification.event_type);

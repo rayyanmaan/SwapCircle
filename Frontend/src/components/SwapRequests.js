@@ -19,6 +19,7 @@ import { Check } from '@/components/icons';
 import ConfirmationModal from './ConfirmationModal';
 import SwapProcessingModal from './SwapProcessingModal';
 import DeclineAtPickupModal from './DeclineAtPickupModal';
+import ReviewModal from './ReviewModal';
 
 // Status labels for the swap cards. Monochrome per Studio Mono; only the
 // end states use the reserved ok / err colours.
@@ -104,6 +105,8 @@ export default function SwapRequests() {
   const [confirmingRequest, setConfirmingRequest] = useState(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [notice, setNotice] = useState(null);
+  // The review prompt the buyer sees straight after Got it
+  const [reviewing, setReviewing] = useState(null);
 
   // Doesn't match (buyer declines at pickup)
   const [decliningRequest, setDecliningRequest] = useState(null);
@@ -233,9 +236,14 @@ export default function SwapRequests() {
 
     setConfirmLoading(true);
     try {
-      const result = await itemsAPI.confirmSwap(confirmingRequest.id);
+      const confirmed = confirmingRequest;
+      const result = await itemsAPI.confirmSwap(confirmed.id);
       setConfirmingRequest(null);
       setNotice(result?.message || 'Swap complete.');
+      setReviewing({
+        requestId: confirmed.id,
+        otherName: displayName(confirmed.owner, 'the owner'),
+      });
       await reloadRequests();
       // Held credits on the profile change once the swap completes
       if (refreshUser) {
@@ -661,6 +669,18 @@ export default function SwapRequests() {
         onCancel={() => setConfirmingRequest(null)}
         isLoading={confirmLoading}
         variant="default"
+      />
+
+      {/* Review prompt after Got it */}
+      <ReviewModal
+        isOpen={!!reviewing}
+        swapRequestId={reviewing?.requestId}
+        otherName={reviewing?.otherName}
+        onClose={() => setReviewing(null)}
+        onReviewed={(review) => {
+          setReviewing(null);
+          if (!review?.alreadyReviewed) setNotice('Thanks, your review is posted.');
+        }}
       />
 
       {/* Doesn't match reason sheet */}

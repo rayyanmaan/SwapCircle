@@ -11,96 +11,23 @@ def client():
     return TestClient(app)
 
 
-class TestGiveRating:
-    """Tests for POST /ratings/{rated_user_id} endpoint."""
-    
-    def test_give_rating_success(self, client, mock_user, mock_user2, mock_token):
-        """Test successfully giving a rating."""
-        rating_doc = {
-            "id": "rating123",
-            "rater_user_id": mock_user["id"],
-            "rated_user_id": mock_user2["id"],
-            "stars": 5,
-            "created_at": "2024-01-01T00:00:00",
-            "updated_at": "2024-01-01T00:00:00"
-        }
-        with patch("routes.rating_routes.auth_service.get_user_id_from_request", return_value=mock_user["id"]):
-            with patch("routes.rating_routes.rating_service.create_or_update_rating", return_value=rating_doc):
-                response = client.post(
-                    f"/ratings/{mock_user2['id']}",
-                    json={"stars": 5},
-                    headers={"Authorization": f"Bearer {mock_token}"}
-                )
-                assert response.status_code == 200
-                data = response.json()
-                assert data["stars"] == 5
-                assert data["rater_user_id"] == mock_user["id"]
-                assert data["rated_user_id"] == mock_user2["id"]
-    
-    def test_give_rating_self_rating(self, client, mock_user, mock_token):
-        """Test rating yourself (should fail)."""
-        with patch("routes.rating_routes.auth_service.get_user_id_from_request", return_value=mock_user["id"]):
-            response = client.post(
-                f"/ratings/{mock_user['id']}",
-                json={"stars": 5},
-                headers={"Authorization": f"Bearer {mock_token}"}
-            )
-            assert response.status_code == 400
-            assert "cannot rate themselves" in response.json()["detail"]
-    
-    def test_give_rating_invalid_stars(self, client, mock_user, mock_user2, mock_token):
-        """Test giving rating with invalid star value."""
-        with patch("routes.rating_routes.auth_service.get_user_id_from_request", return_value=mock_user["id"]):
-            response = client.post(
-                f"/ratings/{mock_user2['id']}",
-                json={"stars": 6},  # Invalid: should be 1-5
-                headers={"Authorization": f"Bearer {mock_token}"}
-            )
-            # Should fail validation
-            assert response.status_code in [400, 422]
-    
-    def test_give_rating_no_auth(self, client, mock_user2):
-        """Test giving rating without authentication."""
+class TestRetiredPairRatings:
+    """The old one-rating-per-pair endpoints are gone (reviews come from swaps)."""
+
+    def test_post_rating_for_a_user_is_retired(self, client, mock_user, mock_user2, mock_token):
         response = client.post(
             f"/ratings/{mock_user2['id']}",
-            json={"stars": 5}
+            json={"stars": 5},
+            headers={"Authorization": f"Bearer {mock_token}"},
         )
-        assert response.status_code == 401
+        assert response.status_code in (404, 405)
 
-
-class TestGetMyRating:
-    """Tests for GET /ratings/{rated_user_id}/my-rating endpoint."""
-    
-    def test_get_my_rating_exists(self, client, mock_user, mock_user2, mock_token):
-        """Test getting existing rating."""
-        rating_doc = {
-            "id": "rating123",
-            "rater_user_id": mock_user["id"],
-            "rated_user_id": mock_user2["id"],
-            "stars": 4,
-            "created_at": "2024-01-01T00:00:00",
-            "updated_at": "2024-01-01T00:00:00"
-        }
-        with patch("routes.rating_routes.auth_service.get_user_id_from_request", return_value=mock_user["id"]):
-            with patch("routes.rating_routes.rating_service.get_rating", return_value=rating_doc):
-                response = client.get(
-                    f"/ratings/{mock_user2['id']}/my-rating",
-                    headers={"Authorization": f"Bearer {mock_token}"}
-                )
-                assert response.status_code == 200
-                data = response.json()
-                assert data["stars"] == 4
-    
-    def test_get_my_rating_not_exists(self, client, mock_user, mock_user2, mock_token):
-        """Test getting rating when it doesn't exist."""
-        with patch("routes.rating_routes.auth_service.get_user_id_from_request", return_value=mock_user["id"]):
-            with patch("routes.rating_routes.rating_service.get_rating", return_value=None):
-                response = client.get(
-                    f"/ratings/{mock_user2['id']}/my-rating",
-                    headers={"Authorization": f"Bearer {mock_token}"}
-                )
-                assert response.status_code == 200
-                assert response.json() is None
+    def test_get_my_rating_is_retired(self, client, mock_user2, mock_token):
+        response = client.get(
+            f"/ratings/{mock_user2['id']}/my-rating",
+            headers={"Authorization": f"Bearer {mock_token}"},
+        )
+        assert response.status_code in (404, 405)
 
 
 class TestGetRatingStats:

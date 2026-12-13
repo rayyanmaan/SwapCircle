@@ -79,9 +79,25 @@ const conversationsAPI = {
   acceptPickup: jest.fn(async () => ({ message: null, swap: null })),
 }
 
+const ratingAPI = {
+  createReview: jest.fn(async ({ swapRequestId, stars, text }) => ({
+    id: 'review_1',
+    swap_request_id: swapRequestId,
+    rater_user_id: 'user_1',
+    rated_user_id: 'user_2',
+    stars,
+    text: text || null,
+    created_at: new Date().toISOString(),
+  })),
+  getUserReviews: jest.fn(async () => []),
+  getMyReview: jest.fn(async () => ({ reviewed: false, review: null })),
+  getRatingStats: jest.fn(async () => ({ average_rating: 0, total_ratings: 0 })),
+}
+
 module.exports = {
   authAPI,
   itemAPI,
   itemsAPI,
   conversationsAPI,
+  ratingAPI,
 }

@@ -69,6 +69,65 @@ describe('SwapRequests credit hold', () => {
     expect(screen.queryByText('Confirm you have the item?')).not.toBeInTheDocument()
   })
 
+  async function confirmGotIt() {
+    await userEvent.click(screen.getByRole('button', { name: 'Got it' }))
+    const buttons = screen.getAllByRole('button', { name: 'Got it' })
+    await userEvent.click(buttons[buttons.length - 1])
+  }
+
+  test('after Got it the buyer is asked to review the owner', async () => {
+    const itemsAPI = await renderWith({ as_owner: [], as_requester: [request({ owner })] })
+    itemsAPI.getSwapRequests.mockResolvedValue({ as_owner: [], as_requester: [] })
+
+    await confirmGotIt()
+
+    expect(
+      await screen.findByRole('dialog', { name: 'How was your swap with Bob Patel?' })
+    ).toBeInTheDocument()
+  })
+
+  test('posting the review sends it for this swap and closes the prompt', async () => {
+    const { ratingAPI } = require('@/services/api')
+    const itemsAPI = await renderWith({ as_owner: [], as_requester: [request({ owner })] })
+    itemsAPI.getSwapRequests.mockResolvedValue({ as_owner: [], as_requester: [] })
+    await confirmGotIt()
+    await screen.findByRole('dialog', { name: /How was your swap/ })
+
+    await userEvent.click(screen.getByRole('radio', { name: '5 stars' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Post review' }))
+
+    expect(ratingAPI.createReview).toHaveBeenCalledWith(
+      expect.objectContaining({ swapRequestId: 'req_1', stars: 5 })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: /How was your swap/ })).not.toBeInTheDocument()
+    )
+  })
+
+  test('Not now closes the prompt without a review', async () => {
+    const { ratingAPI } = require('@/services/api')
+    const itemsAPI = await renderWith({ as_owner: [], as_requester: [request({ owner })] })
+    itemsAPI.getSwapRequests.mockResolvedValue({ as_owner: [], as_requester: [] })
+    await confirmGotIt()
+    await screen.findByRole('dialog', { name: /How was your swap/ })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Not now' }))
+
+    expect(screen.queryByRole('dialog', { name: /How was your swap/ })).not.toBeInTheDocument()
+    expect(ratingAPI.createReview).not.toHaveBeenCalled()
+  })
+
+  test('a failed Got it does not ask for a review', async () => {
+    const itemsAPI = await renderWith({ as_owner: [], as_requester: [request({ owner })] })
+    itemsAPI.confirmSwap.mockRejectedValueOnce(new Error('Swap request is not approved'))
+    window.alert = jest.fn()
+
+    await confirmGotIt()
+
+    await waitFor(() => expect(window.alert).toHaveBeenCalled())
+    expect(screen.queryByRole('dialog', { name: /How was your swap/ })).not.toBeInTheDocument()
+  })
+
   test('closing the dialog does not confirm', async () => {
     const itemsAPI = await renderWith({ as_owner: [], as_requester: [request({ owner })] })
 

@@ -44,10 +44,12 @@ async def lifespan(app: FastAPI):
         from services.conversation_service import ensure_conversation_indexes
         from services.swap_service import ensure_swap_indexes
         from services.credit_service import ensure_credit_indexes
+        from services.rating_service import ensure_rating_indexes
         await ensure_item_indexes()
         await ensure_conversation_indexes()
         await ensure_swap_indexes()
         await ensure_credit_indexes()
+        await ensure_rating_indexes()
         asyncio.create_task(seed_universities_if_empty())
     from services.scheduler import start_scheduler, stop_scheduler
     scheduler = start_scheduler()
