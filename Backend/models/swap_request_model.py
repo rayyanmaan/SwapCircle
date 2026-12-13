@@ -13,6 +13,7 @@ class SwapRequestStatus(str, Enum):
     CANCELLED = "cancelled"
     COMPLETED = "completed"
     DECLINED_AT_PICKUP = "declined_at_pickup"
+    EXPIRED = "expired"
 
 
 # Requests whose credits are still held from the buyer (counted as "on hold").
@@ -22,6 +23,7 @@ ACTIVE_SWAP_STATUSES = (SwapRequestStatus.PENDING.value, SwapRequestStatus.APPRO
 ENDED_SWAP_STATUSES = (
     SwapRequestStatus.COMPLETED.value,
     SwapRequestStatus.DECLINED_AT_PICKUP.value,
+    SwapRequestStatus.EXPIRED.value,
 )
 
 
@@ -75,6 +77,9 @@ class SwapRequestOut(BaseModel):
     declined_at: Optional[str] = None
     decline_reason: Optional[DeclineReason] = None
     decline_note: Optional[str] = None
+    pickup_by: Optional[str] = None
+    expired_at: Optional[str] = None
+    overdue_notified_at: Optional[str] = None
 
 
 class SwapRequestUpdate(BaseModel):

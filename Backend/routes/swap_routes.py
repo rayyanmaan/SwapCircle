@@ -10,6 +10,10 @@ Routes match the frontend API expectations:
 - GET /swaps/requests - Get swap requests for authenticated user
 - GET /swaps/history - Get swap history (ended swaps) for authenticated user
 
+Pickup deadline: approving sets `pickup_by`. Both GET routes run the deadline
+check first (pickup_deadline_service.run_pickup_deadlines), so swaps whose
+deadline has passed are expired or marked overdue before they are listed.
+
 Credit hold: the buyer's credits are taken when they request and held until
 they confirm they have the item. Approving no longer pays the owner; the
 owner is paid by the confirm endpoint.
@@ -25,6 +29,7 @@ import re
 from services import (
     activity_emails,
     auth_service,
+    pickup_deadline_service,
     swap_service,
     storage_service,
     credit_service,
@@ -94,6 +99,20 @@ def _decline_refund_reference(request_id: str) -> str:
 def _resolve_owner_id(swap_request: dict, item: Optional[dict]) -> Optional[str]:
     """The owner stored on the request, falling back to the item's owner."""
     return swap_request.get("owner_id") or (item.get("owner_id") if item else None)
+
+
+async def _run_pickup_deadlines_lazily() -> None:
+    """Expire or flag swaps whose pickup deadline has passed before listing
+    them. A failure here must never stop someone seeing their swaps."""
+    try:
+        await pickup_deadline_service.run_pickup_deadlines()
+    except Exception as exc:
+        print(f"WARNING: pickup deadline check failed: {exc}")
+
+
+def _with_deadline(swap: dict) -> dict:
+    """Add whether the swap's accepted pickup has passed (see the deadline rule)."""
+    return {**swap, "overdue": pickup_deadline_service.is_overdue(swap)}
 
 
 @router.post("/items/{item_id}/request", status_code=status.HTTP_200_OK)
@@ -319,11 +338,19 @@ async def approve_swap(item_id: str, request_id: str, request: Request):
     # Credit hold: approving means "waiting for pickup". The owner is not paid
     # here and the item stays pending; the buyer's credits stay on hold until
     # they confirm with Got it (see confirm_swap).
+    # Pickup deadline: the swap must be picked up (or a pickup agreed) by
+    # pickup_by, or it expires and the buyer is refunded.
+    approved_now = datetime.now()
     approved = await swap_service.transition_swap_request(
         request_id,
         SwapRequestStatus.PENDING.value,
         SwapRequestStatus.APPROVED.value,
-        {"approved_at": datetime.now().isoformat()},
+        {
+            "approved_at": pickup_deadline_service.to_iso(approved_now),
+            "pickup_by": pickup_deadline_service.to_iso(
+                pickup_deadline_service.pickup_by_for_approval(approved_now)
+            ),
+        },
     )
     if not approved:
         raise HTTPException(
@@ -849,6 +876,8 @@ async def get_swap_requests(request: Request):
     # Require authentication
     user_id = auth_service.get_user_id_from_request(request)
 
+    await _run_pickup_deadlines_lazily()
+
     # Requests on my items that are still in progress (pending or approved)
     owner_requests = await swap_service.get_requests_for_owner(user_id)
 
@@ -861,7 +890,7 @@ async def get_swap_requests(request: Request):
         item = await storage_service.get_item(req.get("item_id"))
         requester = await get_user_by_id(req.get("requester_id"))
         enriched_owner_requests.append(
-            {**req, "item": item, "requester": _public_user(requester)}
+            {**_with_deadline(req), "item": item, "requester": _public_user(requester)}
         )
 
     enriched_requester_requests = []
@@ -870,7 +899,7 @@ async def get_swap_requests(request: Request):
         owner_id = _resolve_owner_id(req, item)
         owner = await get_user_by_id(owner_id) if owner_id else None
         enriched_requester_requests.append(
-            {**req, "item": item, "owner": _public_user(owner)}
+            {**_with_deadline(req), "item": item, "owner": _public_user(owner)}
         )
 
     return {
@@ -884,6 +913,8 @@ async def get_swap_history(request: Request):
     """Get swap history for the authenticated user: swaps that have ended."""
     user_id = auth_service.get_user_id_from_request(request)
 
+    await _run_pickup_deadlines_lazily()
+
     ended_swaps = await swap_service.get_ended_swaps_for_user(user_id)
 
     enriched_swaps = []
@@ -895,7 +926,7 @@ async def get_swap_history(request: Request):
 
         enriched_swaps.append(
             {
-                **swap,
+                **_with_deadline(swap),
                 # Keep owner_id visible even if the item has since been deleted
                 "owner_id": item_owner_id,
                 "item": item,

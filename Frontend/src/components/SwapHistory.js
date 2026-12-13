@@ -6,6 +6,7 @@ import { getImageUrl } from '@/utils/itemParser';
 import { useAuth } from '@/contexts/AuthContext';
 import { ArrowUpRight, ArrowDownLeft } from '@/components/icons';
 import { declineReasonText } from '@/utils/declineReasons';
+import { expiredText } from '@/utils/pickupDeadline';
 
 export default function SwapHistory() {
   const { user } = useAuth();
@@ -115,6 +116,7 @@ export default function SwapHistory() {
           : '/api/placeholder/300';
         const isGiven = ownerIdOf(swap) === user?.id;
         const declined = swap.status === 'declined_at_pickup';
+        const expired = swap.status === 'expired';
         const buyerName = swap.requester?.full_name || swap.requester?.username || 'The buyer';
 
         return (
@@ -139,11 +141,15 @@ export default function SwapHistory() {
                     {swap.item?.title || 'Unknown Item'}
                   </h3>
                   {declined ? (
-                    <span className="px-3 py-1 rounded-full text-xs font-medium bg-err-wash text-err">
+                    <span className="microlabel border border-err px-2 py-1 text-err">
                       Declined at pickup
                     </span>
+                  ) : expired ? (
+                    <span className="microlabel border border-line px-2 py-1 text-ink-faint">
+                      Expired
+                    </span>
                   ) : (
-                    <span className="px-3 py-1 rounded-full text-xs font-medium bg-ok-wash text-ok">
+                    <span className="microlabel border border-ok px-2 py-1 text-ok">
                       Completed
                     </span>
                   )}
@@ -152,7 +158,7 @@ export default function SwapHistory() {
                 <div className="space-y-1 text-sm text-swapcircle-secondary mb-4">
                   <p>
                     <strong>
-                      {declined ? (isGiven ? 'Buyer' : 'Owner') : isGiven ? 'Swapped with' : 'Received from'}:
+                      {declined || expired ? (isGiven ? 'Buyer' : 'Owner') : isGiven ? 'Swapped with' : 'Received from'}:
                     </strong>{' '}
                     {isGiven ? (
                       // Given away - show the requester
@@ -185,8 +191,11 @@ export default function SwapHistory() {
                   </p>
                   <p>
                     <strong>Date:</strong>{' '}
-                    {new Date(swap.completed_at || swap.declined_at || swap.updated_at || swap.created_at).toLocaleDateString()}
+                    {new Date(swap.completed_at || swap.declined_at || swap.expired_at || swap.updated_at || swap.created_at).toLocaleDateString()}
                   </p>
+                  {expired && (
+                    <p className="pt-2 text-ink">{expiredText(swap, isGiven)}</p>
+                  )}
                   {declined && (
                     <div className="pt-2 text-ink">
                       <p>

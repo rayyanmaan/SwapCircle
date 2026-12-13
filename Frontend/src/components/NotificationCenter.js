@@ -32,6 +32,12 @@ export default function NotificationCenter() {
         return 'history';
       case 'rejected':
         return 'swap-requests';
+      case 'swap_expired':
+        // Pickup deadline: an expired swap and how it ended are in History.
+        return 'history';
+      case 'pickup_overdue':
+        // The buyer finishes an overdue pickup with Got it or Doesn't match.
+        return 'swap-requests';
       default:
         return 'listings';
     }
