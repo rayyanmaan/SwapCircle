@@ -46,4 +46,20 @@ describe('Home page', () => {
     renderWithProviders(<Home />)
     await waitFor(() => expect(screen.getByText(/Failed to load featured items|Network error/)).toBeInTheDocument())
   })
+
+  test('swap history on the home page lists only completed swaps', async () => {
+    const { itemsAPI } = require('@/services/api')
+    localStorage.setItem('token', 'fake-token')
+    const owner = { id: 'other', username: 'bob' }
+    const me = { id: 'user_1', username: 'tester' }
+    itemsAPI.getSwapHistory.mockResolvedValueOnce([
+      { id: 's1', status: 'completed', item: { id: 'i1', title: 'Finished jacket' }, owner, requester: me },
+      { id: 's2', status: 'declined_at_pickup', item: { id: 'i2', title: 'Declined jeans' }, owner, requester: me },
+      { id: 's3', status: 'expired', item: { id: 'i3', title: 'Expired tee' }, owner, requester: me },
+    ])
+    renderWithProviders(<Home />)
+    expect(await screen.findByText('Finished jacket')).toBeInTheDocument()
+    expect(screen.queryByText('Declined jeans')).not.toBeInTheDocument()
+    expect(screen.queryByText('Expired tee')).not.toBeInTheDocument()
+  })
 })

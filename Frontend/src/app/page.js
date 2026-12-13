@@ -67,7 +67,8 @@ function HomeContent() {
       try {
         setSwapLoading(true);
         const swaps = await itemsAPI.getSwapHistory();
-        setSwapHistory(swaps);
+        // Declined and expired swaps never moved an item or paid credits
+        setSwapHistory((swaps || []).filter((swap) => swap.status === 'completed'));
       } catch (err) {
         console.error('Error fetching swap history:', err);
         setSwapHistory([]);
