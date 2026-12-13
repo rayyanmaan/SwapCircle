@@ -49,10 +49,13 @@ async def lifespan(app: FastAPI):
         await ensure_swap_indexes()
         await ensure_credit_indexes()
         asyncio.create_task(seed_universities_if_empty())
+    from services.scheduler import start_scheduler, stop_scheduler
+    scheduler = start_scheduler()
     try:
         yield
     finally:
         # shutdown
+        stop_scheduler(scheduler)
         await close_db()
 
 

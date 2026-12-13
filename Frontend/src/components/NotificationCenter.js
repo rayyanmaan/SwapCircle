@@ -43,8 +43,8 @@ export default function NotificationCenter() {
     }
   };
 
-  // Pickup card notifications open the conversation they're about.
-  const PICKUP_CONVERSATION_EVENTS = ['pickup_suggested', 'pickup_accepted'];
+  // Pickup card and pickup reminder notifications open the conversation they're about.
+  const PICKUP_CONVERSATION_EVENTS = ['pickup_suggested', 'pickup_accepted', 'pickup_reminder'];
 
   const handleNotificationClick = (notification) => {
     markAsRead(notification.id);

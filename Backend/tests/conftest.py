@@ -1,4 +1,9 @@
 """Shared pytest fixtures for backend API tests."""
+import os
+
+# The scheduler never runs in tests: they call the scheduled functions directly.
+os.environ["SCHEDULER_ENABLED"] = "false"
+
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock, MagicMock, patch
