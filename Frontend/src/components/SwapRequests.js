@@ -5,10 +5,12 @@ import { useRouter } from 'next/navigation';
 import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { creditsPhrase, displayName } from '@/utils/credits';
+import { declineReasonText } from '@/utils/declineReasons';
 import { useAuth } from '@/contexts/AuthContext';
 import { Check } from '@/components/icons';
 import ConfirmationModal from './ConfirmationModal';
 import SwapProcessingModal from './SwapProcessingModal';
+import DeclineAtPickupModal from './DeclineAtPickupModal';
 
 // Status labels for the swap cards. Monochrome per Studio Mono; only the
 // end states use the reserved ok / err colours.
@@ -16,6 +18,7 @@ const STATUS_LABELS = {
   pending: { label: 'Pending', className: 'text-ink-soft border-line' },
   approved: { label: 'Awaiting pickup', className: 'text-ink border-ink' },
   completed: { label: 'Completed', className: 'text-ok border-ok' },
+  declined_at_pickup: { label: 'Declined at pickup', className: 'text-err border-err' },
   rejected: { label: 'Rejected', className: 'text-err border-err' },
   cancelled: { label: 'Cancelled', className: 'text-ink-faint border-line' },
 };
@@ -61,6 +64,14 @@ export default function SwapRequests() {
   const [confirmingRequest, setConfirmingRequest] = useState(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [notice, setNotice] = useState(null);
+
+  // Doesn't match (buyer declines at pickup)
+  const [decliningRequest, setDecliningRequest] = useState(null);
+  const [declineLoading, setDeclineLoading] = useState(false);
+  const [declineError, setDeclineError] = useState(null);
+  // Finishing a decline whose refund or relisting didn't go through
+  const [retryingDeclineId, setRetryingDeclineId] = useState(null);
+  const [retryDeclineError, setRetryDeclineError] = useState(null);
 
   const reloadRequests = async () => {
     const data = await itemsAPI.getSwapRequests();
@@ -196,6 +207,65 @@ export default function SwapRequests() {
       setConfirmingRequest(null);
     } finally {
       setConfirmLoading(false);
+    }
+  };
+
+  // ===== DOESN'T MATCH (DECLINE AT PICKUP) HANDLERS =====
+  const openDecline = (request) => {
+    setDeclineError(null);
+    setDecliningRequest(request);
+  };
+
+  const handleDeclineConfirm = async (reason, note) => {
+    if (!decliningRequest) return;
+
+    setDeclineLoading(true);
+    setDeclineError(null);
+    try {
+      const result = await itemsAPI.declineAtPickup(decliningRequest.id, reason, note);
+      const credits = decliningRequest.credits_required;
+      setDecliningRequest(null);
+      setNotice(
+        result?.message ||
+          `Your ${creditsPhrase(credits)} ${Number(credits) === 1 ? 'is' : 'are'} back.`
+      );
+      await reloadRequests();
+      // The refund changes the balance and held credits on the profile
+      if (refreshUser) {
+        await refreshUser();
+      }
+    } catch (err) {
+      console.error('Error declining swap at pickup:', err);
+      // Keep the sheet open so the buyer can try again
+      setDeclineError(err.message || 'Could not decline the swap. Please try again.');
+    } finally {
+      setDeclineLoading(false);
+    }
+  };
+
+  const handleDeclineRetry = async (request) => {
+    setRetryingDeclineId(request.id);
+    setRetryDeclineError(null);
+    try {
+      // The server keeps the reason given the first time
+      const result = await itemsAPI.declineAtPickup(
+        request.id,
+        request.decline_reason,
+        request.decline_note
+      );
+      setNotice(result?.message || 'Your credits are back.');
+      await reloadRequests();
+      if (refreshUser) {
+        await refreshUser();
+      }
+    } catch (err) {
+      console.error('Error finishing decline:', err);
+      setRetryDeclineError({
+        id: request.id,
+        message: err.message || 'Could not finish the decline. Please try again.',
+      });
+    } finally {
+      setRetryingDeclineId(null);
     }
   };
 
@@ -426,6 +496,26 @@ export default function SwapRequests() {
                             <Check className="w-4 h-4" /> Swap complete.
                           </p>
                         )}
+                        {request.status === 'declined_at_pickup' &&
+                          request.decline_settled === false && (
+                            <p className="text-ink mt-2">
+                              You declined this item at pickup.{' '}
+                              {request.refunded_at
+                                ? `Your ${creditsPhrase(request.credits_required)} ${
+                                    Number(request.credits_required) === 1 ? 'is' : 'are'
+                                  } back, but the item isn't back on the app yet.`
+                                : "Your refund hasn't gone through yet."}
+                            </p>
+                          )}
+                        {request.status === 'declined_at_pickup' &&
+                          request.decline_settled !== false && (
+                          <p className="text-ink mt-2">
+                            You declined this item at pickup. Reason:{' '}
+                            {declineReasonText(request.decline_reason)}. Your{' '}
+                            {creditsPhrase(request.credits_required)}{' '}
+                            {Number(request.credits_required) === 1 ? 'was' : 'were'} refunded.
+                          </p>
+                        )}
                         {request.status === 'rejected' && (
                           <p className="text-err mt-2">
                             Swap request was rejected by the owner.
@@ -453,6 +543,28 @@ export default function SwapRequests() {
                         </div>
                       )}
 
+                      {/* Finish a decline that didn't complete */}
+                      {request.status === 'declined_at_pickup' &&
+                        request.decline_settled === false && (
+                          <div className="mt-4">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeclineRetry(request);
+                              }}
+                              disabled={retryingDeclineId === request.id}
+                              className="btn-primary px-6 py-2 disabled:opacity-50"
+                            >
+                              {retryingDeclineId === request.id ? 'Processing...' : 'Try again'}
+                            </button>
+                            {retryDeclineError?.id === request.id && (
+                              <p role="alert" className="mt-2 text-sm text-err">
+                                {retryDeclineError.message}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
                       {/* Got it - buyer confirms they have the item */}
                       {request.status === 'approved' && (
                         <div className="mt-4 flex gap-3">
@@ -464,6 +576,15 @@ export default function SwapRequests() {
                             className="btn-primary px-6 py-2"
                           >
                             Got it
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDecline(request);
+                            }}
+                            className="btn-secondary px-6 py-2"
+                          >
+                            Doesn&apos;t match
                           </button>
                         </div>
                       )}
@@ -493,6 +614,15 @@ export default function SwapRequests() {
         onCancel={() => setConfirmingRequest(null)}
         isLoading={confirmLoading}
         variant="default"
+      />
+
+      {/* Doesn't match reason sheet */}
+      <DeclineAtPickupModal
+        isOpen={!!decliningRequest}
+        onConfirm={handleDeclineConfirm}
+        onCancel={() => setDecliningRequest(null)}
+        isLoading={declineLoading}
+        error={declineError}
       />
 
       {/* Approve Confirmation Modal */}

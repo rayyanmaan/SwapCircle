@@ -958,6 +958,19 @@ export const itemsAPI = {
       method: 'POST',
     });
   },
+
+  /**
+   * Buyer turns the item down at pickup ("Doesn't match"). Refunds the held credits.
+   * reason: 'damaged' | 'wrong_size' | 'not_as_pictured' | 'other' (other needs a note)
+   */
+  async declineAtPickup(requestId, reason, note) {
+    const body = { reason };
+    if (note && note.trim()) body.note = note.trim();
+    return apiRequest(`/swaps/requests/${requestId}/decline-at-pickup`, {
+      method: 'POST',
+      body,
+    });
+  },
 };
 
 /**

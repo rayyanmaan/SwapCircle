@@ -22,6 +22,10 @@ class SwapWorld:
         self.db = FakeDB()
         self.balances = {"owner": 10.0, "buyer": 10.0, "third": 10.0}
         self.ledger = []  # (user_id, amount, transaction_type)
+        self.references = set()  # reference_id of each ledger entry that had one
+        # reference_id of each once-only credit applied to a balance (mirrors
+        # applied_credit_refs on the user, see credit_service.add_credits_once)
+        self.applied_references = set()
         self.users = {
             uid: {
                 "id": uid,
@@ -64,13 +68,28 @@ class SwapWorld:
     async def _get_user(self, user_id):
         return self._user(user_id)
 
-    async def _add(self, user_id, amount, transaction_type="credit_add", description=None):
+    async def _add(
+        self, user_id, amount, transaction_type="credit_add", description=None, reference_id=None
+    ):
+        if reference_id:
+            # Like add_credits_once: a reference is only ever paid out once.
+            if reference_id not in self.applied_references:
+                self.applied_references.add(reference_id)
+                self.balances[user_id] += amount
+                self.ledger.append((user_id, amount, transaction_type))
+            self.references.add(reference_id)
+            return self.balances[user_id]
         self.balances[user_id] += amount
         self.ledger.append((user_id, amount, transaction_type))
         return self.balances[user_id]
 
-    async def _refund(self, user_id, amount, description=None, transaction_type="credit_add"):
-        return await self._add(user_id, amount, transaction_type, description)
+    async def _refund(
+        self, user_id, amount, description=None, transaction_type="credit_add", reference_id=None
+    ):
+        return await self._add(user_id, amount, transaction_type, description, reference_id)
+
+    async def _has_reference(self, reference_id):
+        return reference_id in self.references
 
     async def _deduct(self, user_id, amount, transaction_type="credit_deduct", description=None):
         if self.balances[user_id] < amount:
@@ -94,6 +113,7 @@ class SwapWorld:
             "services.swap_service._get_db_optional": lambda: db,
             "services.storage_service.get_db": lambda: db,
             "services.storage_service._get_db_optional": lambda: db,
+            "database.connection.get_db": lambda: db,
             "services.auth_service.get_user_id_from_request": self._auth,
         }
         for target, fn in targets.items():
@@ -108,6 +128,12 @@ class SwapWorld:
         self._stack.enter_context(patch("services.credit_service.refund_credits", self.refund_mock))
         self._stack.enter_context(
             patch("services.credit_service.deduct_credits", AsyncMock(side_effect=self._deduct))
+        )
+        self._stack.enter_context(
+            patch(
+                "services.credit_service.has_transaction_with_reference",
+                AsyncMock(side_effect=self._has_reference),
+            )
         )
         self._stack.enter_context(
             patch("services.notification_service.create_notification", self.notify_mock)
@@ -140,6 +166,14 @@ class SwapWorld:
     def confirm(self, request_id, user="buyer"):
         return self.call("POST", f"/swaps/requests/{request_id}/confirm", user)
 
+    def decline(self, request_id, reason="wrong_size", note=None, user="buyer"):
+        body = {"reason": reason}
+        if note is not None:
+            body["note"] = note
+        return self.call(
+            "POST", f"/swaps/requests/{request_id}/decline-at-pickup", user, json=body
+        )
+
     def swap_doc(self, request_id):
         return next(d for d in self.db["swap_requests"].docs if str(d["_id"]) == request_id)
 
@@ -147,4 +181,7 @@ class SwapWorld:
         return self.db["items"].docs[0]
 
     def payments_to(self, user_id, transaction_type="swap_credit"):
+        return [e for e in self.ledger if e[0] == user_id and e[2] == transaction_type]
+
+    def refunds_to(self, user_id, transaction_type="credit_add"):
         return [e for e in self.ledger if e[0] == user_id and e[2] == transaction_type]

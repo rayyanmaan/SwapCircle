@@ -70,12 +70,20 @@ async def get_item(item_id: str) -> Optional[Dict[str, Any]]:
     return _convert_id(item)
 
 
-async def reserve_item_for_request(item_id: str) -> Optional[Dict[str, Any]]:
+async def reserve_item_for_request(
+    item_id: str, request_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """Atomically reserve an item for a swap request by setting status to pending.
+
+    The reservation records which request holds it (reserved_for_request_id),
+    so only that request can release it again (see release_item_reservation).
 
     Returns the updated item if reservation succeeded, otherwise None (meaning the
     item was not available anymore).
     """
+    reservation = {"status": "pending"}
+    if request_id:
+        reservation["reserved_for_request_id"] = request_id
     db = _get_db_optional()
     if db is None:
         # Graceful fallback: simulate reservation by returning dummy only if available
@@ -86,7 +94,7 @@ async def reserve_item_for_request(item_id: str) -> Optional[Dict[str, Any]]:
     try:
         result = await items_collection.update_one(
             {"_id": ObjectId(item_id), "status": "available"},
-            {"$set": {"status": "pending"}},
+            {"$set": reservation},
         )
         if result.matched_count > 0:
             item = await items_collection.find_one({"_id": ObjectId(item_id)})
@@ -95,13 +103,41 @@ async def reserve_item_for_request(item_id: str) -> Optional[Dict[str, Any]]:
         # Fall back to string id
         result = await items_collection.update_one(
             {"id": item_id, "status": "available"},
-            {"$set": {"status": "pending"}},
+            {"$set": reservation},
         )
         if result.matched_count > 0:
             item = await items_collection.find_one({"id": item_id})
             return _convert_id(item)
 
     return None
+
+
+async def release_item_reservation(item_id: str, request_id: str) -> bool:
+    """Make a reserved item available again, but only if this request holds the
+    reservation. A newer buyer's reservation is never released.
+
+    Items reserved before reservations recorded their request carry no
+    reserved_for_request_id; those can be released by the request that ends.
+    Returns True if the item was released.
+    """
+    db = get_db()
+    items_collection = db["items"]
+    try:
+        id_filter = {"_id": ObjectId(item_id)}
+    except Exception:
+        id_filter = {"id": item_id}
+    result = await items_collection.update_one(
+        {
+            **id_filter,
+            "status": "pending",
+            "$or": [
+                {"reserved_for_request_id": request_id},
+                {"reserved_for_request_id": None},
+            ],
+        },
+        {"$set": {"status": "available"}, "$unset": {"reserved_for_request_id": ""}},
+    )
+    return result.modified_count > 0
 
 
 async def upsert_item(item: Dict[str, Any]) -> Dict[str, Any]:

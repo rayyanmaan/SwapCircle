@@ -39,7 +39,9 @@ async def lifespan(app: FastAPI):
         import asyncio
         from services.university_service import seed_universities_if_empty
         from services.storage_service import ensure_item_indexes
+        from services.credit_service import ensure_credit_indexes
         await ensure_item_indexes()
+        await ensure_credit_indexes()
         asyncio.create_task(seed_universities_if_empty())
     try:
         yield

@@ -41,8 +41,10 @@ async def create_swap_request(
     requester_id: str,
     credits_required: float,
     owner_id: Optional[str] = None,
+    request_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Create a new swap request."""
+    """Create a new swap request. request_id, if given, becomes its id (so the
+    item can be reserved for the request before it is written)."""
     db = get_db()
     swap_requests_collection = db["swap_requests"]
 
@@ -58,6 +60,8 @@ async def create_swap_request(
         "updated_at": datetime.now().isoformat(),
     }
 
+    if request_id:
+        request["_id"] = ObjectId(request_id)
     result = await swap_requests_collection.insert_one(request)
     request["_id"] = result.inserted_id
     return _convert_id(request)
@@ -206,7 +210,18 @@ async def get_held_credits(user_id: str) -> float:
     if db is None:
         return 0.0
     cursor = db["swap_requests"].find(
-        {"requester_id": user_id, "status": {"$in": list(ACTIVE_SWAP_STATUSES)}}
+        {
+            "requester_id": user_id,
+            "$or": [
+                {"status": {"$in": list(ACTIVE_SWAP_STATUSES)}},
+                # Declined at pickup, but the refund has not gone through yet
+                {
+                    "status": "declined_at_pickup",
+                    "decline_settled": False,
+                    "refunded_at": {"$exists": False},
+                },
+            ],
+        }
     )
     requests = await cursor.to_list(length=None)
     return float(sum(req.get("credits_required", 0) or 0 for req in requests))
@@ -260,6 +275,34 @@ async def transition_swap_request(
     }
     result = await swap_requests_collection.update_one(
         {**id_filter, "status": from_status}, {"$set": update_data}
+    )
+    if result.modified_count == 0:
+        return None
+    request = await swap_requests_collection.find_one(id_filter)
+    return _convert_id(request)
+
+
+async def update_swap_request_where(
+    request_id: str,
+    conditions: Dict[str, Any],
+    set_fields: Optional[Dict[str, Any]] = None,
+    unset_fields: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Update a request only if it still matches conditions (one guarded write).
+
+    Returns the updated request, or None if it no longer matched.
+    """
+    db = get_db()
+    swap_requests_collection = db["swap_requests"]
+
+    id_filter = _id_filter(request_id)
+    update: Dict[str, Any] = {
+        "$set": {"updated_at": datetime.now().isoformat(), **(set_fields or {})}
+    }
+    if unset_fields:
+        update["$unset"] = {field: "" for field in unset_fields}
+    result = await swap_requests_collection.update_one(
+        {**id_filter, **conditions}, update
     )
     if result.modified_count == 0:
         return None

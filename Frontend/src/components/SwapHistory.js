@@ -5,6 +5,7 @@ import { itemsAPI } from '@/services/api';
 import { getImageUrl } from '@/utils/itemParser';
 import { useAuth } from '@/contexts/AuthContext';
 import { ArrowUpRight, ArrowDownLeft } from '@/components/icons';
+import { declineReasonText } from '@/utils/declineReasons';
 
 export default function SwapHistory() {
   const { user } = useAuth();
@@ -113,6 +114,8 @@ export default function SwapHistory() {
           ? getImageUrl(swap.item.images[0])
           : '/api/placeholder/300';
         const isGiven = ownerIdOf(swap) === user?.id;
+        const declined = swap.status === 'declined_at_pickup';
+        const buyerName = swap.requester?.full_name || swap.requester?.username || 'The buyer';
 
         return (
           <div
@@ -135,14 +138,22 @@ export default function SwapHistory() {
                   <h3 className="heading-primary text-lg font-semibold">
                     {swap.item?.title || 'Unknown Item'}
                   </h3>
-                  <span className="px-3 py-1 rounded-full text-xs font-medium bg-ok-wash text-ok">
-                    Completed
-                  </span>
+                  {declined ? (
+                    <span className="px-3 py-1 rounded-full text-xs font-medium bg-err-wash text-err">
+                      Declined at pickup
+                    </span>
+                  ) : (
+                    <span className="px-3 py-1 rounded-full text-xs font-medium bg-ok-wash text-ok">
+                      Completed
+                    </span>
+                  )}
                 </div>
                 
                 <div className="space-y-1 text-sm text-swapcircle-secondary mb-4">
                   <p>
-                    <strong>{isGiven ? 'Swapped with' : 'Received from'}:</strong>{' '}
+                    <strong>
+                      {declined ? (isGiven ? 'Buyer' : 'Owner') : isGiven ? 'Swapped with' : 'Received from'}:
+                    </strong>{' '}
                     {isGiven ? (
                       // Given away - show the requester
                       swap.requester?.username ? (
@@ -174,8 +185,19 @@ export default function SwapHistory() {
                   </p>
                   <p>
                     <strong>Date:</strong>{' '}
-                    {new Date(swap.completed_at || swap.updated_at || swap.created_at).toLocaleDateString()}
+                    {new Date(swap.completed_at || swap.declined_at || swap.updated_at || swap.created_at).toLocaleDateString()}
                   </p>
+                  {declined && (
+                    <div className="pt-2 text-ink">
+                      <p>
+                        {isGiven ? buyerName : 'You'} declined this item at pickup. Reason:{' '}
+                        {declineReasonText(swap.decline_reason)}.
+                      </p>
+                      {swap.decline_note && (
+                        <p className="mt-1 text-ink-soft">Note: {swap.decline_note}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* View Item Link */}

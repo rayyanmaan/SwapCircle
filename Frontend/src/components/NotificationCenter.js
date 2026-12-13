@@ -27,6 +27,9 @@ export default function NotificationCenter() {
         return 'swap-requests';
       case 'swap_completed':
         return 'history';
+      case 'declined_at_pickup':
+        // The decline and its reason are kept in History for both people.
+        return 'history';
       case 'rejected':
         return 'swap-requests';
       default:
