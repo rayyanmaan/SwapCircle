@@ -1,6 +1,6 @@
 from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field
-from typing import Dict, Optional, List
+from typing import Dict, Literal, Optional, List
 
 from config_defaults.credit_config import TIER_SWAPPER
 
@@ -113,9 +113,23 @@ class UserOut(BaseModel):
     favorites: List[str] = Field(default_factory=list)  # List of item IDs
     average_rating: Optional[float] = None
     total_ratings: int = 0
+    # Swaps this person completed, as owner or buyer.
+    completed_swaps: int = 0
     membership_tier: str = TIER_SWAPPER
     # Saved sizes for the My sizes filter; only returned to the user themselves.
     sizes: Optional[Dict[str, Optional[str]]] = None
+
+
+class ProfileSwapOut(BaseModel):
+    """A completed swap as a profile shows it. Says nothing about the other
+    person in the swap."""
+
+    id: str
+    item_id: Optional[str] = None
+    item_title: Optional[str] = None
+    item_image_url: Optional[str] = None
+    role: Literal["gave", "got"]
+    completed_at: Optional[str] = None
 
 
 class Login(BaseModel):

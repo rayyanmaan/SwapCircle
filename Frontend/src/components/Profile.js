@@ -12,6 +12,7 @@ import { getImageUrl } from '@/utils/itemParser';
 import { toListingCardData } from '@/utils/itemTransforms';
 import RatingDisplay from './RatingDisplay';
 import ProfileReviews from './ProfileReviews';
+import ProfileSwapHistory, { CompletedSwapsLine } from './ProfileSwapHistory';
 import { FaLocationDot } from 'react-icons/fa6';
 import { useProfileData } from '@/hooks/useProfileData';
 import { useFavorites } from '@/hooks/useFavorites';
@@ -219,6 +220,7 @@ export default function Profile({ username: usernameProp }) {
                   </span>
                 )}
               </div>
+              <CompletedSwapsLine count={user.swapped} />
               {user.location && (
                 <span className="microlabel text-ink-faint flex items-center gap-1 mb-2">
                   <FaLocationDot className="w-4 h-4" />
@@ -393,6 +395,9 @@ export default function Profile({ username: usernameProp }) {
         averageRating={ratingStats.average_rating}
         totalRatings={ratingStats.total_ratings}
       />
+
+      {/* Completed swaps, hidden when there are none */}
+      <ProfileSwapHistory userId={user.id} completedSwaps={user.swapped} />
 
       {/* Tabs Navigation */}
       <div className="inline-flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1 mb-6">

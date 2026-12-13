@@ -5,10 +5,6 @@ import { getItemMetadata, getImageUrl } from '@/utils/itemParser';
 // Handles fetching core profile data (user info, listings, swap history, rating stats)
 // to keep data concerns out of the Profile component.
 
-// History also holds swaps declined at pickup; only completed ones count as swapped.
-const countCompleted = (history) =>
-  history.filter((s) => !s.status || s.status === 'completed').length;
-
 export function useProfileData(usernameProp, isAuthenticated, authUser) {
   const [user, setUser] = useState(null);
   const [listings, setListings] = useState([]);
@@ -52,7 +48,8 @@ export function useProfileData(usernameProp, isAuthenticated, authUser) {
           credits: userData.credits || 0,
           membership_tier: userData.membership_tier || 'swapper',
           listed: 0,
-          swapped: 0,
+          // Completed swaps as owner or buyer, counted by the server.
+          swapped: userData.completed_swaps || 0,
           profile_pic: userData.profile_pic || null,
           bio: userData.bio || '',
           location: userData.location || '',
@@ -95,13 +92,11 @@ export function useProfileData(usernameProp, isAuthenticated, authUser) {
             const historyData = await itemsAPI.getSwapHistory();
             const normalizedHistory = Array.isArray(historyData) ? historyData : [];
             setSwapHistory(normalizedHistory);
-            setUser((prev) => (prev ? { ...prev, swapped: countCompleted(normalizedHistory) } : null));
           } catch (err) {
             if (!(err?.message || '').includes('authorization')) {
               console.error('Error fetching swap history:', err);
             }
             setSwapHistory([]);
-            setUser((prev) => (prev ? { ...prev, swapped: 0 } : null));
           }
         }
 
@@ -118,11 +113,6 @@ export function useProfileData(usernameProp, isAuthenticated, authUser) {
 
     fetchUserData();
   }, [usernameProp, isAuthenticated, authUser, isOwnProfile]);
-
-  // Keep swapped counter in sync if swapHistory changes later
-  useEffect(() => {
-    setUser((prev) => (prev ? { ...prev, swapped: countCompleted(swapHistory) } : null));
-  }, [swapHistory]);
 
   return {
     user,
