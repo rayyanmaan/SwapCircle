@@ -7,25 +7,10 @@ import { useAuth } from '@/contexts/AuthContext';
 import AuthModal from './AuthModal';
 import Logo from './Logo';
 import NotificationCenter from './NotificationCenter';
+import ProfileMenu from './ProfileMenu';
 import { useUnreadMessages } from '@/contexts/NotificationContext';
 import { apiRequest } from '@/services/api';
 import { Star } from '@/components/icons';
-
-/** Square ink count next to Messages; hidden when there is nothing unread. */
-function UnreadBadge({ count }) {
-  if (!count) return null;
-  return (
-    <>
-      <span
-        aria-hidden="true"
-        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 bg-ink text-paper text-[10px] leading-none font-mono"
-      >
-        {count > 99 ? '99+' : count}
-      </span>
-      <span className="sr-only">({count} unread)</span>
-    </>
-  );
-}
 
 export default function Header() {
   const { user, isAuthenticated, logout } = useAuth();
@@ -279,16 +264,6 @@ export default function Header() {
                   >
                     How it works
                   </button>
-                  <Link
-                    href="/messages"
-                    className="font-mono text-[13px] uppercase tracking-wider text-ink-soft hover:text-ink transition-colors duration-150 inline-flex items-center gap-2"
-                  >
-                    Messages
-                    <UnreadBadge count={unreadMessages} />
-                  </Link>
-                  <Link href="/profile" className="font-mono text-[13px] uppercase tracking-wider text-ink-soft hover:text-ink transition-colors duration-150">
-                    Profile
-                  </Link>
                 </nav>
               </div>
             )}
@@ -315,36 +290,27 @@ export default function Header() {
             {isAuthenticated ? (
               <>
                 {/* Action Buttons - Logged In */}
-                <div className="hidden md:flex items-center space-x-5 flex-shrink-0">
-                  <NotificationCenter />
-                  
-                  <Link href="/profile" className="chip-credit transition-colors">
-                    <span aria-hidden="true">{user?.credits || 0} CR</span>
-                    <span className="sr-only">{user?.credits || 0} credits</span>
-                  </Link>
-                  
-                  <Link href="/upload" className="btn-primary">
-                    List Item
-                  </Link>
+                <div className="flex items-center gap-5 flex-shrink-0">
+                  {/* Wide screens only; the mobile menu has List Item */}
+                  <div className="hidden md:flex items-center gap-5">
+                    <NotificationCenter />
 
-                  {/* Logout Button */}
-                  <button
-                    onClick={() => setShowLogoutConfirm(true)}
-                    className="p-2 rounded-full hover:bg-paper hover:text-ink transition-colors text-ink-soft cursor-pointer"
-                    aria-label="Logout"
-                  >
-                    <svg
-                      className="w-5 h-5"
-                      fill="none"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                    >
-                      <path d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                    </svg>
-                  </button>
+                    <Link href="/upload" className="btn-primary">
+                      List Item
+                    </Link>
+
+                    {/* Credits chip, next to the account menu */}
+                    <Link href="/membership" className="chip-credit transition-colors">
+                      <span aria-hidden="true">{user?.credits || 0} CR</span>
+                      <span className="sr-only">{user?.credits || 0} credits</span>
+                    </Link>
+                  </div>
+                  <ProfileMenu
+                    user={user}
+                    unreadCount={unreadMessages}
+                    onLogout={() => setShowLogoutConfirm(true)}
+                    onOpen={() => setIsMobileMenuOpen(false)}
+                  />
                 </div>
 
                 {/* Mobile Menu Button */}
@@ -546,28 +512,11 @@ export default function Header() {
                     >
                       How it works
                     </button>
-                    <Link
-                      href="/messages"
-                      className="font-mono text-xs uppercase tracking-wider py-2 text-ink-soft hover:text-ink transition-colors duration-150 inline-flex items-center gap-2"
-                      onClick={() => setIsMobileMenuOpen(false)}
-                    >
-                      Messages
-                      <UnreadBadge count={unreadMessages} />
-                    </Link>
-                    <Link href="/profile" className="font-mono text-xs uppercase tracking-wider py-2 text-ink-soft hover:text-ink transition-colors duration-150" onClick={() => setIsMobileMenuOpen(false)}>
-                      Profile
-                    </Link>
                   </nav>
                   <div className="flex flex-col space-y-2 pt-4 border-t border-line">
                     <Link href="/upload" className="btn-primary text-center" onClick={() => setIsMobileMenuOpen(false)}>
                       List Item
                     </Link>
-                    <button 
-                      onClick={() => setShowLogoutConfirm(true)} 
-                      className="btn-secondary text-left cursor-pointer"
-                    >
-                      Logout
-                    </button>
                   </div>
                 </>
               ) : (
