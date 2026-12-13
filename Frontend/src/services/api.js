@@ -1086,5 +1086,56 @@ export const ratingAPI = {
   },
 };
 
+/**
+ * Item chat: conversations between a buyer and an item's owner.
+ */
+export const conversationsAPI = {
+  /** My conversations, newest first. */
+  async list() {
+    return apiRequest('/conversations', { method: 'GET' });
+  },
+
+  /** Open (or reuse) my conversation about an item with its owner. */
+  async open(itemId) {
+    return apiRequest('/conversations', { method: 'POST', body: { item_id: itemId } });
+  },
+
+  /** { count } of conversations with unread messages. */
+  async getUnreadCount() {
+    return apiRequest('/conversations/unread-count', { method: 'GET' });
+  },
+
+  async get(conversationId) {
+    return apiRequest(`/conversations/${conversationId}`, { method: 'GET' });
+  },
+
+  /** Messages oldest to newest; with `after`, only messages newer than that time. */
+  async getMessages(conversationId, after) {
+    const query = after ? `?after=${encodeURIComponent(after)}` : '';
+    return apiRequest(`/conversations/${conversationId}/messages${query}`, { method: 'GET' });
+  },
+
+  /**
+   * Send a message. Pass the same clientMessageId when retrying after an
+   * error, so the message is never stored twice.
+   */
+  async send(conversationId, body, clientMessageId) {
+    const payload = { body };
+    if (clientMessageId) payload.client_message_id = clientMessageId;
+    return apiRequest(`/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  /** Mark read up to `upTo`: the created_at of the newest message shown. */
+  async markRead(conversationId, upTo) {
+    return apiRequest(`/conversations/${conversationId}/read`, {
+      method: 'POST',
+      body: upTo ? { up_to: upTo } : {},
+    });
+  },
+};
+
 export { apiRequest };
 export default apiRequest;

@@ -49,8 +49,26 @@ const itemsAPI = {
   })),
 }
 
+const conversationsAPI = {
+  list: jest.fn(async () => []),
+  open: jest.fn(async (itemId) => ({ id: 'conv_1', item_id: itemId, role: 'buyer' })),
+  getUnreadCount: jest.fn(async () => ({ count: 0 })),
+  get: jest.fn(async () => null),
+  getMessages: jest.fn(async () => []),
+  send: jest.fn(async (conversationId, body) => ({
+    id: `msg_${Date.now()}`,
+    conversation_id: conversationId,
+    sender_id: 'user_1',
+    type: 'text',
+    body,
+    created_at: new Date().toISOString(),
+  })),
+  markRead: jest.fn(async () => ({ status: 'ok', unread_count: 0 })),
+}
+
 module.exports = {
   authAPI,
   itemAPI,
   itemsAPI,
+  conversationsAPI,
 }

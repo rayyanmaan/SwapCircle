@@ -7,11 +7,29 @@ import { useAuth } from '@/contexts/AuthContext';
 import AuthModal from './AuthModal';
 import Logo from './Logo';
 import NotificationCenter from './NotificationCenter';
+import { useUnreadMessages } from '@/contexts/NotificationContext';
 import { apiRequest } from '@/services/api';
 import { Star } from '@/components/icons';
 
+/** Square ink count next to Messages; hidden when there is nothing unread. */
+function UnreadBadge({ count }) {
+  if (!count) return null;
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 bg-ink text-paper text-[10px] leading-none font-mono"
+      >
+        {count > 99 ? '99+' : count}
+      </span>
+      <span className="sr-only">({count} unread)</span>
+    </>
+  );
+}
+
 export default function Header() {
   const { user, isAuthenticated, logout } = useAuth();
+  const { count: unreadMessages } = useUnreadMessages();
   const router = useRouter();
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState('login');
@@ -261,6 +279,13 @@ export default function Header() {
                   >
                     How it works
                   </button>
+                  <Link
+                    href="/messages"
+                    className="font-mono text-[13px] uppercase tracking-wider text-ink-soft hover:text-ink transition-colors duration-150 inline-flex items-center gap-2"
+                  >
+                    Messages
+                    <UnreadBadge count={unreadMessages} />
+                  </Link>
                   <Link href="/profile" className="font-mono text-[13px] uppercase tracking-wider text-ink-soft hover:text-ink transition-colors duration-150">
                     Profile
                   </Link>
@@ -521,6 +546,14 @@ export default function Header() {
                     >
                       How it works
                     </button>
+                    <Link
+                      href="/messages"
+                      className="font-mono text-xs uppercase tracking-wider py-2 text-ink-soft hover:text-ink transition-colors duration-150 inline-flex items-center gap-2"
+                      onClick={() => setIsMobileMenuOpen(false)}
+                    >
+                      Messages
+                      <UnreadBadge count={unreadMessages} />
+                    </Link>
                     <Link href="/profile" className="font-mono text-xs uppercase tracking-wider py-2 text-ink-soft hover:text-ink transition-colors duration-150" onClick={() => setIsMobileMenuOpen(false)}>
                       Profile
                     </Link>

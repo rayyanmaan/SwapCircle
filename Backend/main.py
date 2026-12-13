@@ -27,6 +27,7 @@ from routes.credit_routes import router as credits_router
 from routes.report_routes import router as reports_router
 from routes.membership_routes import router as membership_router
 from routes.university_routes import router as universities_router
+from routes.conversation_routes import router as conversations_router
 
 
 @asynccontextmanager
@@ -39,8 +40,10 @@ async def lifespan(app: FastAPI):
         import asyncio
         from services.university_service import seed_universities_if_empty
         from services.storage_service import ensure_item_indexes
+        from services.conversation_service import ensure_conversation_indexes
         from services.credit_service import ensure_credit_indexes
         await ensure_item_indexes()
+        await ensure_conversation_indexes()
         await ensure_credit_indexes()
         asyncio.create_task(seed_universities_if_empty())
     try:
@@ -384,6 +387,8 @@ app.include_router(reports_router)
 app.include_router(membership_router)
 # include universities router (search + user suggestions)
 app.include_router(universities_router)
+# include conversations router (item chat and inbox)
+app.include_router(conversations_router)
 
 # Debug: Print all registered routes on startup
 print("\n" + "=" * 80)

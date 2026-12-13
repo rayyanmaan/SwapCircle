@@ -11,7 +11,7 @@ import SwapProcessingModal from './SwapProcessingModal';
 import AuthModal from './AuthModal';
 import ShareModal from './ShareModal';
 import ReportModal from './ReportModal';
-import { itemsAPI } from '@/services/api';
+import { itemsAPI, conversationsAPI } from '@/services/api';
 import { getItemMetadata, getImageUrl } from '@/utils/itemParser';
 import { Garment } from '@/components/icons';
 import Toast from './Toast';
@@ -38,6 +38,7 @@ export default function ProductDetail({ product }) {
   const [productStatus, setProductStatus] = useState(null);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [showDeleteSuccess, setShowDeleteSuccess] = useState(false);
@@ -79,6 +80,22 @@ export default function ProductDetail({ product }) {
 
   // Check if current user is the owner
   const isOwner = user && productData?.owner_id && user.id === productData.owner_id;
+
+  // Open (or reuse) the conversation about this item with its owner
+  const handleMessageClick = async () => {
+    if (!productData?.id) return;
+    setOpeningChat(true);
+    try {
+      const conversation = await conversationsAPI.open(productData.id);
+      router.push(`/messages/${conversation.id}`);
+    } catch (err) {
+      console.error('Error opening conversation:', err);
+      setToastMessage(err.message || 'Could not open the conversation');
+      setToastType('error');
+      setShowToast(true);
+      setOpeningChat(false);
+    }
+  };
 
   // Fetch seller info and rating stats via hook
   const { seller, sellerRatingStats } = useSellerInfo(productData?.owner_id);
@@ -450,6 +467,18 @@ export default function ProductDetail({ product }) {
                     </p>
                   )}
                 </div>
+              )}
+
+              {/* Ask the owner about the item */}
+              {isAuthenticated && !isOwner && (
+                <button
+                  type="button"
+                  onClick={handleMessageClick}
+                  disabled={openingChat}
+                  className="btn-secondary w-full py-3 mt-3 disabled:opacity-50"
+                >
+                  {openingChat ? 'Opening...' : 'Message'}
+                </button>
               )}
             </div>
 
