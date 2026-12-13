@@ -66,3 +66,56 @@ describe('apiRequest', () => {
     console.error.mockRestore()
   })
 })
+
+describe('apiRequest after the access token expires', () => {
+  const json = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: jest.fn().mockReturnValue('application/json') },
+    json: async () => body,
+  })
+
+  beforeEach(() => {
+    clearAccessToken()
+    setAccessToken('expired')
+  })
+
+  test('requests that fail together share one refresh and all succeed', async () => {
+    // Each refresh cookie works once (the server rotates it), like the real API.
+    let refreshUsed = false
+    global.fetch = jest.fn(async (url, options = {}) => {
+      if (url.endsWith('/auth/refresh')) {
+        if (refreshUsed) return json(401, { detail: 'invalid refresh token' })
+        refreshUsed = true
+        return json(200, { access_token: 'fresh' })
+      }
+      const auth = options.headers && options.headers.Authorization
+      return auth === 'Bearer fresh' ? json(200, { ok: true }) : json(401, { detail: 'expired' })
+    })
+
+    const results = await Promise.all([
+      apiRequest('/users/1/favorites'),
+      apiRequest('/notifications'),
+      apiRequest('/conversations/unread-count'),
+    ])
+
+    expect(results).toEqual([{ ok: true }, { ok: true }, { ok: true }])
+    const refreshCalls = global.fetch.mock.calls.filter(([url]) => url.endsWith('/auth/refresh'))
+    expect(refreshCalls).toHaveLength(1)
+  })
+
+  test('a later expiry starts a new refresh', async () => {
+    global.fetch = jest.fn(async (url, options = {}) => {
+      if (url.endsWith('/auth/refresh')) return json(200, { access_token: 'fresh' })
+      const auth = options.headers && options.headers.Authorization
+      return auth === 'Bearer fresh' ? json(200, { ok: true }) : json(401, { detail: 'expired' })
+    })
+
+    await apiRequest('/notifications')
+    setAccessToken('expired')
+    await apiRequest('/notifications')
+
+    const refreshCalls = global.fetch.mock.calls.filter(([url]) => url.endsWith('/auth/refresh'))
+    expect(refreshCalls).toHaveLength(2)
+  })
+})

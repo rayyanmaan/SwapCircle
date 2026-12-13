@@ -65,7 +65,21 @@ function shouldAttemptRefresh(endpoint, options = {}) {
   return true; // Try refresh if we have a token
 }
 
-async function refreshAccessToken() {
+// The refresh in progress, shared by every request that hits a 401 while it
+// runs. The server swaps the refresh cookie for a new one on each use, so a
+// second refresh with the same cookie is rejected; sharing one avoids that.
+let refreshInFlight = null;
+
+function refreshAccessToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = requestNewAccessToken().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
+async function requestNewAccessToken() {
   try {
     const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
       method: 'POST',
