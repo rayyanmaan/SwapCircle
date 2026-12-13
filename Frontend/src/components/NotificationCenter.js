@@ -43,10 +43,20 @@ export default function NotificationCenter() {
     }
   };
 
+  // Pickup card notifications open the conversation they're about.
+  const PICKUP_CONVERSATION_EVENTS = ['pickup_suggested', 'pickup_accepted'];
+
   const handleNotificationClick = (notification) => {
-    const tab = getProfileTabForEvent(notification.event_type);
     markAsRead(notification.id);
     setIsOpen(false);
+    if (
+      PICKUP_CONVERSATION_EVENTS.includes(notification.event_type) &&
+      notification.conversation_id
+    ) {
+      router.push(`/messages/${notification.conversation_id}`);
+      return;
+    }
+    const tab = getProfileTabForEvent(notification.event_type);
     router.push(`/profile?tab=${tab}`);
   };
 

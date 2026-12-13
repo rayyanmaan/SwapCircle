@@ -1,0 +1,51 @@
+import React from 'react'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import NotificationCenter from './NotificationCenter'
+
+const push = jest.fn()
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+
+const notifications = [
+  {
+    id: 'n1',
+    event_type: 'pickup_suggested',
+    conversation_id: 'conv_9',
+    message: 'Bob suggested a pickup for Olive jacket: Thu 14 Jan, 2:00 PM, Library entrance.',
+    read: false,
+  },
+  {
+    id: 'n2',
+    event_type: 'swap_expired',
+    message: 'Your swap for "Olive jacket" expired because no pickup was agreed.',
+    read: false,
+  },
+]
+
+jest.mock('@/contexts/NotificationContext', () => ({
+  useNotifications: () => ({
+    notifications,
+    unreadCount: 2,
+    markAsRead: jest.fn(),
+    markAllAsRead: jest.fn(),
+    clearNotification: jest.fn(),
+  }),
+}))
+
+describe('NotificationCenter', () => {
+  afterEach(() => push.mockClear())
+
+  test('a pickup notification opens its conversation', async () => {
+    render(<NotificationCenter />)
+    await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
+    await userEvent.click(screen.getByText(/suggested a pickup/))
+    expect(push).toHaveBeenCalledWith('/messages/conv_9')
+  })
+
+  test('other swap notifications still open the profile tab', async () => {
+    render(<NotificationCenter />)
+    await userEvent.click(screen.getByRole('button', { name: /notifications/i }))
+    await userEvent.click(screen.getByText(/expired because no pickup/))
+    expect(push).toHaveBeenCalledWith('/profile?tab=history')
+  })
+})

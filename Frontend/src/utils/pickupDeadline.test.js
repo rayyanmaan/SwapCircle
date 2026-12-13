@@ -59,3 +59,23 @@ describe('pickup deadline wording', () => {
     )
   })
 })
+
+describe('pickup time wording', () => {
+  const { formatPickupTime, pickupLine, pickupAgreedText } = require('./pickupDeadline')
+
+  test('reads "Thu 14 Jan, 2:00 PM"', () => {
+    expect(formatPickupTime('2027-01-14T14:00:00.000000')).toBe('Thu 14 Jan, 2:00 PM')
+    expect(formatPickupTime('2027-01-14T00:05:00')).toBe('Thu 14 Jan, 12:05 AM')
+    expect(formatPickupTime('2027-01-14T12:30:00')).toBe('Thu 14 Jan, 12:30 PM')
+    expect(pickupLine('2027-01-14T14:00:00', 'Library entrance')).toBe(
+      'Thu 14 Jan, 2:00 PM, Library entrance'
+    )
+  })
+
+  test('says the agreed pickup once there is one', () => {
+    expect(
+      pickupAgreedText({ pickup_time: '2027-01-14T14:00:00', pickup_spot: 'Library entrance' })
+    ).toBe('Pickup agreed: Thu 14 Jan, 2:00 PM, Library entrance')
+    expect(pickupAgreedText({})).toBeNull()
+  })
+})

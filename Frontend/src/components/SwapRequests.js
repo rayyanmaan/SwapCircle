@@ -11,6 +11,7 @@ import {
   countdownText,
   expiredText,
   needsPickupAgreed,
+  pickupAgreedText,
   PICKUP_TIME_PASSED,
 } from '@/utils/pickupDeadline';
 import { useAuth } from '@/contexts/AuthContext';
@@ -35,11 +36,21 @@ const STATUS_LABELS = {
 // long is left, or that an agreed pickup's time has passed.
 function PickupDeadline({ request }) {
   if (request.status !== 'approved') return null;
-  if (request.overdue) {
+  const agreed = pickupAgreedText(request);
+  if (agreed || request.overdue) {
     return (
-      <p className="microlabel text-ink mt-3" data-testid="pickup-overdue">
-        {PICKUP_TIME_PASSED}
-      </p>
+      <div className="mt-3 border-l-2 border-ink pl-3">
+        {agreed && (
+          <p className="text-sm text-ink" data-testid="pickup-agreed">
+            {agreed}
+          </p>
+        )}
+        {request.overdue && (
+          <p className="microlabel text-ink mt-1" data-testid="pickup-overdue">
+            {PICKUP_TIME_PASSED}
+          </p>
+        )}
+      </div>
     );
   }
   if (!needsPickupAgreed(request)) return null;

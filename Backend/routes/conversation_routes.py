@@ -8,18 +8,30 @@
 - POST /conversations/{id}/messages { body, client_message_id? }
                                             send a text message (retry-safe with client_message_id)
 - POST /conversations/{id}/read { up_to? }  mark read for me, up to a message time
+- POST /conversations/{id}/pickup { time, spot, note?, client_message_id? }
+                                            suggest a pickup (Pickup card)
+- POST /conversations/{id}/pickup/{message_id}/accept
+                                            accept the other person's suggestion
 
 Only the conversation's owner and buyer can read or write it; anyone else gets
 404, so the API doesn't confirm the conversation exists.
 """
 
+import re
 from datetime import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 
-from services import activity_emails, auth_service, conversation_service, storage_service
+from services import (
+    activity_emails,
+    auth_service,
+    conversation_service,
+    notification_service,
+    pickup_service,
+    storage_service,
+)
 from services.conversation_service import MESSAGE_MAX_LENGTH
 from services.user_service import get_user_by_id
 
@@ -41,6 +53,43 @@ class SendMessageRequest(BaseModel):
     @classmethod
     def _strip(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+
+_DATE_AND_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+
+
+class SuggestPickupRequest(BaseModel):
+    # Date and time of the pickup, e.g. "2027-01-14T14:00" (server time)
+    time: str = Field(min_length=1, max_length=40)
+    spot: str = Field(min_length=1, max_length=100)
+    note: Optional[str] = Field(default=None, max_length=pickup_service.PICKUP_NOTE_MAX_LENGTH)
+    client_message_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _strip_note(cls, value):
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("time")
+    @classmethod
+    def _parse_time(cls, value):
+        # A date alone would quietly become midnight: hours and minutes are required
+        if not _DATE_AND_TIME.match(value):
+            raise ValueError("time must be a date and time")
+        try:
+            datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("time must be a date and time") from exc
+        return value
+
+    def moment(self) -> datetime:
+        moment = datetime.fromisoformat(self.time)
+        if moment.tzinfo is not None:
+            moment = moment.astimezone().replace(tzinfo=None)
+        return moment
 
 
 class MarkReadRequest(BaseModel):
@@ -81,6 +130,8 @@ def _item_summary(item: Optional[dict]) -> Optional[dict]:
         "status": item.get("status"),
         "credits": item.get("credits"),
         "image": images[0] if images else None,
+        # Pickup card: the item's university decides the pickup spots
+        "university": item.get("university"),
     }
 
 
@@ -157,7 +208,14 @@ async def unread_count(request: Request):
 async def get_conversation(conversation_id: str, request: Request):
     user_id = auth_service.get_user_id_from_request(request)
     conversation = await _member_conversation_or_404(conversation_id, user_id)
-    return await _present(conversation, user_id)
+    presented = await _present(conversation, user_id)
+    # Pickup card: the swap between these two on this item, if there is one
+    try:
+        swap = await pickup_service.find_swap_for_conversation(conversation)
+    except Exception:
+        swap = None
+    presented["swap"] = pickup_service.swap_summary(swap)
+    return presented
 
 
 @router.get("/{conversation_id}/messages", status_code=status.HTTP_200_OK)
@@ -194,6 +252,8 @@ async def send_message(
         message, created = await conversation_service.send_message(
             conversation, user_id, body.body, client_message_id=body.client_message_id
         )
+    except conversation_service.RetryKeyConflict as exc:
+        raise HTTPException(status_code=409, detail=conversation_service.RETRY_KEY_CONFLICT) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -238,3 +298,112 @@ async def mark_read(
         up_to = newest[-1]["created_at"]
     unread = await conversation_service.mark_read(conversation, user_id, up_to)
     return {"status": "ok", "unread_count": unread}
+
+
+def _pickup_text(message: Dict[str, Any]) -> str:
+    """"Thu 14 Jan, 2:00 PM, Library entrance" from a pickup card."""
+    return (message.get("body") or "").removeprefix("Pickup: ")
+
+
+async def _notify_other(conversation, user_id, swap, event_type, text_for_item):
+    """In-app notification about a pickup for the other person (never fatal).
+
+    text_for_item(item_title) builds the notification text.
+    """
+    try:
+        item = await storage_service.get_item(conversation.get("item_id"))
+        await notification_service.create_notification(
+            user_id=conversation_service.other_member_id(conversation, user_id),
+            event_type=event_type,
+            request_id=(swap or {}).get("id"),
+            item_id=conversation.get("item_id"),
+            message=text_for_item((item or {}).get("title") or "an item"),
+            metadata={
+                "conversation_id": conversation["id"],
+                "other_user_id": user_id,
+                "item_title": (item or {}).get("title"),
+            },
+        )
+    except Exception as exc:
+        print(f"WARNING: {event_type} notification failed: {exc}")
+
+
+@router.post("/{conversation_id}/pickup", status_code=status.HTTP_201_CREATED)
+async def suggest_pickup(
+    conversation_id: str,
+    body: SuggestPickupRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+):
+    """Suggest when and where to meet, as a card in the conversation."""
+    user_id = auth_service.get_user_id_from_request(request)
+    conversation = await _member_conversation_or_404(conversation_id, user_id)
+    try:
+        item = await storage_service.get_item(conversation.get("item_id"))
+    except Exception:
+        item = None
+    try:
+        message, created, swap = await pickup_service.suggest_pickup(
+            conversation,
+            user_id,
+            body.moment(),
+            body.spot,
+            body.note,
+            (item or {}).get("university"),
+            client_message_id=body.client_message_id,
+        )
+    except pickup_service.PickupError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Your suggestion may not have been sent. Please try again.",
+        ) from exc
+
+    if created:
+        user = await get_user_by_id(user_id)
+        name = (user or {}).get("full_name") or (user or {}).get("username") or "Someone"
+        await _notify_other(
+            conversation,
+            user_id,
+            swap,
+            "pickup_suggested",
+            lambda title: f"{name} suggested a pickup for {title}: {_pickup_text(message)}.",
+        )
+        # A pickup card is a message, so the new-message email covers it.
+        background_tasks.add_task(
+            activity_emails.send_new_message_email,
+            conversation_id=conversation["id"],
+            recipient_id=conversation_service.other_member_id(conversation, user_id),
+            sender_id=user_id,
+            item_title=(item or {}).get("title") or "an item",
+            message_body=message["body"],
+        )
+    return message
+
+
+@router.post(
+    "/{conversation_id}/pickup/{message_id}/accept", status_code=status.HTTP_200_OK
+)
+async def accept_pickup(conversation_id: str, message_id: str, request: Request):
+    """Accept the other person's suggestion: saves it on the swap."""
+    user_id = auth_service.get_user_id_from_request(request)
+    conversation = await _member_conversation_or_404(conversation_id, user_id)
+    try:
+        message, swap, newly = await pickup_service.accept_pickup(
+            conversation, user_id, message_id
+        )
+    except pickup_service.PickupError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    if newly:
+        user = await get_user_by_id(user_id)
+        name = (user or {}).get("full_name") or (user or {}).get("username") or "Someone"
+        await _notify_other(
+            conversation,
+            user_id,
+            swap,
+            "pickup_accepted",
+            lambda title: f"{name} accepted the pickup for {title}: {_pickup_text(message)}.",
+        )
+    return {"message": message, "swap": pickup_service.swap_summary(swap)}
