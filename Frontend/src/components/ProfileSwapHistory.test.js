@@ -1,6 +1,6 @@
 import React from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
-import ProfileSwapHistory, { CompletedSwapsLine, swapMonth } from './ProfileSwapHistory'
+import ProfileSwapHistory, { swapMonth } from './ProfileSwapHistory'
 
 jest.mock('@/services/api')
 
@@ -30,24 +30,6 @@ async function renderHistory(data, count = data.length) {
   await waitFor(() => expect(screen.queryByText('Loading swap history...')).not.toBeInTheDocument())
   return userAPI
 }
-
-describe('CompletedSwapsLine', () => {
-  test('counts completed swaps in the plural', () => {
-    render(<CompletedSwapsLine count={12} />)
-    expect(screen.getByTestId('profile-completed-swaps')).toHaveTextContent('12 completed swaps')
-  })
-
-  test('counts one completed swap in the singular', () => {
-    render(<CompletedSwapsLine count={1} />)
-    expect(screen.getByTestId('profile-completed-swaps')).toHaveTextContent('1 completed swap')
-    expect(screen.getByTestId('profile-completed-swaps')).not.toHaveTextContent('swaps')
-  })
-
-  test.each([0, undefined, null])('is hidden with %p completed swaps', (count) => {
-    render(<CompletedSwapsLine count={count} />)
-    expect(screen.queryByTestId('profile-completed-swaps')).not.toBeInTheDocument()
-  })
-})
 
 describe('ProfileSwapHistory', () => {
   afterEach(() => jest.clearAllMocks())

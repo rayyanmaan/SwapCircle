@@ -50,6 +50,10 @@ export function useProfileData(usernameProp, isAuthenticated, authUser) {
           listed: 0,
           // Completed swaps as owner or buyer, counted by the server.
           swapped: userData.completed_swaps || 0,
+          // New-member profile details
+          email_verified: userData.email_verified === true,
+          joined_at: userData.joined_at || null,
+          items_listed: Number(userData.items_listed) || 0,
           profile_pic: userData.profile_pic || null,
           bio: userData.bio || '',
           location: userData.location || '',

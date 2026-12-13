@@ -136,7 +136,6 @@ def mock_user_service():
             with patch("services.user_service.get_user_by_username") as mock_get_by_username:
                 with patch("services.user_service.create_user") as mock_create:
                     with patch("services.user_service.update_user") as mock_update:
-                        with patch("services.user_service.list_users") as mock_list:
                             with patch("services.user_service.add_favorite") as mock_add_fav:
                                 with patch("services.user_service.remove_favorite") as mock_remove_fav:
                                     with patch("services.user_service.get_user_favorites") as mock_get_favs:
@@ -146,7 +145,6 @@ def mock_user_service():
                                             "get_user_by_username": mock_get_by_username,
                                             "create_user": mock_create,
                                             "update_user": mock_update,
-                                            "list_users": mock_list,
                                             "add_favorite": mock_add_fav,
                                             "remove_favorite": mock_remove_fav,
                                             "get_user_favorites": mock_get_favs

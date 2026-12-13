@@ -90,7 +90,8 @@ class UserUpdate(BaseModel):
 
 class UserOut(BaseModel):
     id: str
-    email: EmailStr
+    # Only returned to the user themselves.
+    email: Optional[EmailStr] = None
     username: str
     full_name: Optional[str] = ""
     bio: Optional[str] = None
@@ -115,6 +116,10 @@ class UserOut(BaseModel):
     total_ratings: int = 0
     # Swaps this person completed, as owner or buyer.
     completed_swaps: int = 0
+    # When the account was created (as stored), or None for older accounts.
+    joined_at: Optional[str] = None
+    # Items this person has listed that still exist, including swapped ones.
+    items_listed: int = 0
     membership_tier: str = TIER_SWAPPER
     # Saved sizes for the My sizes filter; only returned to the user themselves.
     sizes: Optional[Dict[str, Optional[str]]] = None

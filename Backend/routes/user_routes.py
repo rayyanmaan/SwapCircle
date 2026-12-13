@@ -1,6 +1,7 @@
 """User-related routes (profile get/update with auth)"""
 
 from fastapi import APIRouter, HTTPException, status, Request, UploadFile, File, Depends
+from datetime import datetime
 from typing import Optional, List
 from fastapi import Query
 from bson import ObjectId
@@ -129,16 +130,10 @@ async def search_users(
             detail=f"Failed to search users: {str(e)}"
         )
 
-@router.get("/")
-async def list_users():
-    """List all users"""
-    rows = await user_service.list_users()
-    return {"users": rows}
-
-
 @router.get("/username/{username}", response_model=UserOut)
-async def get_user_by_username(username: str):
-    """Get user by username"""
+async def get_user_by_username(username: str, request: Request):
+    """Get user by username. Email, credits, favorites and sizes are only
+    returned to the user themselves."""
     user = await user_service.get_user_by_username(username)
     if not user:
         raise HTTPException(
@@ -149,15 +144,17 @@ async def get_user_by_username(username: str):
     from services import rating_service
 
     rating_stats = await rating_service.get_user_rating_stats(user.get("id"))
+    is_own_profile = _viewer_is(request, user.get("id"))
 
     # Return public fields only
     return UserOut(
         id=user.get("id"),
-        email=user.get("email", ""),
+        email=user.get("email") if is_own_profile else None,
         username=user.get("username"),
         full_name=user.get("full_name", ""),
         location=user.get("location"),
-        credits=user.get("credits", 0.0),
+        credits=user.get("credits", 0.0) if is_own_profile else 0.0,
+        sizes=user.get("sizes") if is_own_profile else None,
         email_verified=user.get("email_verified", False),
         bio=user.get("bio"),
         profile_pic=user.get("profile_pic"),
@@ -166,10 +163,10 @@ async def get_user_by_username(username: str):
         facebook_url=user.get("facebook_url"),
         twitter_handle=user.get("twitter_handle"),
         linkedin_url=user.get("linkedin_url"),
-        favorites=user.get("favorites", []),
+        favorites=user.get("favorites", []) if is_own_profile else [],
         average_rating=rating_stats.get("average_rating"),
         total_ratings=rating_stats.get("total_ratings", 0),
-        completed_swaps=await swap_service.count_completed_swaps(user.get("id")),
+        **await _profile_details(user, user.get("id")),
     )
 
 
@@ -202,6 +199,39 @@ def _canonical_user_id(user_id: str) -> str:
         return str(ObjectId(user_id))
     except Exception:
         return user_id
+
+
+def _joined_at(created_at) -> Optional[str]:
+    """The account's creation time as ISO text, or None if missing or unreadable."""
+    if isinstance(created_at, datetime):
+        return created_at.isoformat()
+    if isinstance(created_at, str) and created_at.strip():
+        text = created_at.strip()
+        try:
+            datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return text
+    return None
+
+
+async def _profile_details(user: dict, user_id: str) -> dict:
+    """The counts and dates every profile response carries."""
+    canonical = _canonical_user_id(user_id)
+    return {
+        "completed_swaps": await swap_service.count_completed_swaps(canonical),
+        "joined_at": _joined_at(user.get("created_at")),
+        "items_listed": await storage_service.count_items_for_owner(canonical),
+    }
+
+
+def _viewer_is(request: Request, user_id: str) -> bool:
+    """Whether the signed-in person (if any) is this user."""
+    try:
+        viewer = get_authenticated_user_id(request)
+    except Exception:
+        return False
+    return bool(viewer) and _canonical_user_id(viewer) == _canonical_user_id(user_id)
 
 
 def _first_image_url(item: Optional[dict]) -> Optional[str]:
@@ -241,7 +271,8 @@ async def get_user_swap_history(user_id: str, limit: int = Query(10, ge=1, le=50
 
 @router.get("/{user_id}", response_model=UserOut)
 async def get_user(user_id: str, request: Request):
-    """Get user by ID. Credits are only visible to the user themselves."""
+    """Get user by ID. Email, credits, favorites and sizes are only visible
+    to the user themselves."""
     user = await user_service.get_user_by_id(user_id)
     if not user:
         raise HTTPException(
@@ -253,23 +284,14 @@ async def get_user(user_id: str, request: Request):
 
     rating_stats = await rating_service.get_user_rating_stats(user_id)
 
-    # Check if requesting user is the same as the requested user
-    # to determine if we should show credits
-    requesting_user_id = None
-    try:
-        requesting_user_id = get_authenticated_user_id(request)
-    except Exception:
-        # Not authenticated or invalid token - that's okay
-        pass
-
-    # Only show credits if viewing own profile
-    is_own_profile = requesting_user_id == user_id
+    # Private fields only when viewing your own profile
+    is_own_profile = _viewer_is(request, user_id)
     credits_to_show = user.get("credits", 0.0) if is_own_profile else 0.0
 
     # Return public fields only
     return UserOut(
         id=user.get("id"),
-        email=user.get("email"),
+        email=user.get("email") if is_own_profile else None,
         username=user.get("username"),
         full_name=user.get("full_name", ""),
         location=user.get("location"),
@@ -283,10 +305,10 @@ async def get_user(user_id: str, request: Request):
         facebook_url=user.get("facebook_url"),
         twitter_handle=user.get("twitter_handle"),
         linkedin_url=user.get("linkedin_url"),
-        favorites=user.get("favorites", []),
+        favorites=user.get("favorites", []) if is_own_profile else [],
         average_rating=rating_stats.get("average_rating"),
         total_ratings=rating_stats.get("total_ratings", 0),
-        completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
+        **await _profile_details(user, user_id),
     )
 
 
@@ -439,7 +461,7 @@ async def patch_user(user_id: str, request: Request):
             linkedin_url=updated_user.get("linkedin_url"),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
-            completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
+            **await _profile_details(updated_user, user_id),
             sizes=updated_user.get("sizes"),
         )
     except Exception as e:
@@ -533,7 +555,7 @@ async def upload_profile_picture(
             favorites=updated_user.get("favorites", []),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
-            completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
+            **await _profile_details(updated_user, user_id),
         )
     except HTTPException:
         raise
@@ -622,7 +644,7 @@ async def remove_profile_picture(user_id: str, request: Request):
             favorites=updated_user.get("favorites", []),
             average_rating=rating_stats.get("average_rating"),
             total_ratings=rating_stats.get("total_ratings", 0),
-            completed_swaps=await swap_service.count_completed_swaps(_canonical_user_id(user_id)),
+            **await _profile_details(updated_user, user_id),
         )
     except HTTPException:
         raise

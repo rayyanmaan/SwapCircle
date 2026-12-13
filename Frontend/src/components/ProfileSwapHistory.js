@@ -14,17 +14,6 @@ export function swapMonth(completedAt) {
   return date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
-/** "12 completed swaps" / "1 completed swap". Nothing when there are none. */
-export function CompletedSwapsLine({ count }) {
-  const n = Number(count) || 0;
-  if (n <= 0) return null;
-  return (
-    <p className="microlabel text-ink-soft mb-2" data-testid="profile-completed-swaps">
-      {n === 1 ? '1 completed swap' : `${n} completed swaps`}
-    </p>
-  );
-}
-
 function ItemPhoto({ url }) {
   return (
     <span className="w-12 h-12 flex-shrink-0 border border-line bg-swapcircle-alt flex items-center justify-center overflow-hidden rounded-none">

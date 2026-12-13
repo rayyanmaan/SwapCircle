@@ -3,6 +3,7 @@
 Stores users in MongoDB `users` collection with support for async operations.
 """
 
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -26,15 +27,6 @@ def _convert_id(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         doc["id"] = str(doc["_id"])
         del doc["_id"]
     return doc
-
-
-async def list_users() -> List[Dict[str, Any]]:
-    """List all users."""
-    db = get_db()
-    users_collection = db["users"]
-    cursor = users_collection.find({})
-    users = await cursor.to_list(length=None)
-    return [_convert_id(user) for user in users]
 
 
 async def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
@@ -145,6 +137,8 @@ async def create_user(
         "email_verified": False,
         "salt": salt,
         "password_hash": password_hash,
+        # Shown on the profile as "Joined [month year]"
+        "created_at": datetime.now(timezone.utc),
     }
     result = await users_collection.insert_one(user)
     user["_id"] = result.inserted_id
