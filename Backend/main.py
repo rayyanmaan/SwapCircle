@@ -214,7 +214,9 @@ async def add_security_headers(request: Request, call_next):
     """
     env = (settings.environment or "development").lower()
     # Enforce HTTPS in production (supports reverse-proxy X-Forwarded-Proto)
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").lower()
+    # Each proxy hop may append its own value ("https,http"); the first one is
+    # the scheme the browser actually used.
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     if env in {"prod", "production"} and request.url.scheme != "https" and forwarded_proto != "https":
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -424,4 +426,7 @@ async def health():
         "status": "ok",
         "database_connected": is_db_connected(),
         "database_error": get_db_connection_error(),
+        # Set by Render to the deployed commit; lets the deploy job confirm
+        # the new version is live.
+        "commit": os.getenv("RENDER_GIT_COMMIT"),
     }

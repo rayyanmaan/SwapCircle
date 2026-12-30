@@ -40,5 +40,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 
 # Run the application
 # Use PORT environment variable if set (for Render, Heroku, etc.), otherwise default to 8000
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# --proxy-headers: behind a host's load balancer, take the client IP and scheme
+# from X-Forwarded-For/-Proto so per-IP login rate limits see real users.
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips '*'"]
 

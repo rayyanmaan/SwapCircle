@@ -1,0 +1,55 @@
+# Render Blueprint: both services on Render's free plan.
+# Deploys are triggered by GitHub Actions (.github/workflows/deploy.yml) after
+# the tests pass on main, so Render's own auto-deploy is off.
+# Values marked `sync: false` are asked for once in the Render dashboard.
+# Setup: create a Blueprint from this repo in Render, then add the deploy hook
+# secrets and URL variables to GitHub (see deploy.yml).
+
+services:
+  - type: web
+    name: swapcircle-api
+    runtime: docker
+    rootDir: Backend
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: 'off'
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: MONGODB_URI # MongoDB Atlas free cluster connection string
+        sync: false
+      - key: DATABASE_NAME
+        value: swapcircle
+      - key: SECRET_KEY
+        generateValue: true
+      # The frontend proxies /api/* here, so the browser sees the refresh
+      # cookie under /api/auth on the frontend's own domain.
+      - key: AUTH_COOKIE_PATH
+        value: /api/auth
+      - key: FRONTEND_URL # e.g. https://swapcircle-web.onrender.com
+        sync: false
+      - key: CORS_ORIGINS # same value as FRONTEND_URL
+        sync: false
+
+  - type: web
+    name: swapcircle-web
+    runtime: node
+    rootDir: Frontend
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --legacy-peer-deps && npm run build
+    startCommand: npm start
+    healthCheckPath: /version
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
+      - key: NEXT_TELEMETRY_DISABLED
+        value: '1'
+      - key: BACKEND_URL # e.g. https://swapcircle-api.onrender.com
+        sync: false
+      - key: NEXT_PUBLIC_API_URL # this site's own URL + /api, e.g. https://swapcircle-web.onrender.com/api
+        sync: false
