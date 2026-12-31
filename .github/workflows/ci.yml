@@ -1,0 +1,104 @@
+name: CI
+
+# Runs on every push to every branch, on pull requests into main, and as the
+# test stage of the Deploy workflow (workflow_call) when main changes.
+on:
+  push:
+    branches-ignore: [main] # main is tested by deploy.yml before it deploys
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.11' # matches Backend/Dockerfile
+  NODE_VERSION: '22'
+
+jobs:
+  backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: Backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: pytest -m unit
+        env:
+          CORS_ORIGINS: http://localhost:3000
+          MONGODB_URI: mongodb://localhost:27017/test # tests use an in-memory fake
+          DATABASE_NAME: test
+          SECRET_KEY: test-secret-key-for-ci
+          SCHEDULER_ENABLED: 'false'
+        run: pytest -m unit -q
+
+  backend-integration:
+    name: Backend integration tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: Backend/requirements.txt
+      - run: pip install -r requirements.txt pytest-cov
+      - name: pytest -m integration
+        env:
+          CORS_ORIGINS: http://localhost:3000
+          MONGODB_URI: mongodb://localhost:27017/test # tests use an in-memory fake
+          DATABASE_NAME: test
+          SECRET_KEY: test-secret-key-for-ci
+          SCHEDULER_ENABLED: 'false'
+        run: pytest -m integration -q --cov=. --cov-report=term --cov-report=html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-coverage
+          path: Backend/htmlcov/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  frontend:
+    name: Frontend lint, tests and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+      - run: npm ci --legacy-peer-deps
+      - run: npm run lint
+      - run: npm test -- --ci
+      - name: Production build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+        run: npm run build
+
+  backend-docker:
+    name: Backend Docker image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t swapcircle-backend:ci Backend

@@ -5,8 +5,6 @@ import { MEMBERSHIP_TIERS } from '@/config/constants';
 import { Close } from '@/components/icons';
 
 export default function PaymentModal({ tier, onClose, onConfirm, isLoading }) {
-  if (!tier) return null;
-
   const [formData, setFormData] = useState({
     cardNumber: '',
     expiryDate: '',
@@ -15,6 +13,8 @@ export default function PaymentModal({ tier, onClose, onConfirm, isLoading }) {
   });
 
   const [errors, setErrors] = useState({});
+
+  if (!tier) return null;
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;

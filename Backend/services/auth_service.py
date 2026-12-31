@@ -332,7 +332,7 @@ def set_auth_cookie(response: Response, refresh_token: str) -> None:
         httponly=True,
         secure=is_prod,
         samesite="lax",
-        path="/auth",
+        path=settings.auth_cookie_path,
         max_age=settings.refresh_token_expire_days * 86400,
         domain=settings.auth_cookie_domain or None,
     )
@@ -340,7 +340,11 @@ def set_auth_cookie(response: Response, refresh_token: str) -> None:
 
 def clear_auth_cookie(response: Response) -> None:
     """Delete the refresh token cookie."""
-    response.delete_cookie(key="sc_refresh", path="/auth")
+    response.delete_cookie(
+        key="sc_refresh",
+        path=settings.auth_cookie_path,
+        domain=settings.auth_cookie_domain or None,
+    )
 
 
 def get_user_id_from_request(request: Request) -> str:

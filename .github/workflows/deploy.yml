@@ -1,0 +1,73 @@
+name: Deploy
+
+# Merging a pull request into main pushes to main, which runs the full test
+# suite and, only if every test passes, deploys that exact commit to Render.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # re-deploy main by hand from the Actions tab
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false # never interrupt a deploy halfway
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to Render
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.FRONTEND_URL }}
+    env:
+      BACKEND_HOOK: ${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}
+      FRONTEND_HOOK: ${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}
+      BACKEND_URL: ${{ vars.BACKEND_URL }}
+      FRONTEND_URL: ${{ vars.FRONTEND_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check deploy settings
+        id: settings
+        run: |
+          missing=""
+          for name in BACKEND_HOOK FRONTEND_HOOK BACKEND_URL FRONTEND_URL; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::Deploy skipped: set the Render deploy hook secrets and URL variables (missing:$missing). See render.yaml."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy backend
+        if: steps.settings.outputs.ready == 'true'
+        run: curl -fsS -X POST "$BACKEND_HOOK&ref=$GITHUB_SHA" -o /dev/null
+
+      - name: Wait for backend to run this commit
+        if: steps.settings.outputs.ready == 'true'
+        run: .github/scripts/wait-for-commit.sh "$BACKEND_URL/health" "$GITHUB_SHA"
+
+      - name: Deploy frontend
+        if: steps.settings.outputs.ready == 'true'
+        run: curl -fsS -X POST "$FRONTEND_HOOK&ref=$GITHUB_SHA" -o /dev/null
+
+      - name: Wait for frontend to run this commit
+        if: steps.settings.outputs.ready == 'true'
+        run: .github/scripts/wait-for-commit.sh "$FRONTEND_URL/version" "$GITHUB_SHA"
+
+      - name: Smoke test the live site
+        if: steps.settings.outputs.ready == 'true'
+        run: |
+          curl -fsS "$FRONTEND_URL/" -o /dev/null
+          # The frontend proxies /api to the backend; check that path end to end.
+          curl -fsS "$FRONTEND_URL/api/health" | tee /dev/stderr | grep -q '"database_connected":true'
+          echo "Live: $FRONTEND_URL"

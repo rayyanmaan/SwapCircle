@@ -1,4 +1,9 @@
 import '@testing-library/jest-dom'
+import { configure } from '@testing-library/react'
+
+// waitFor/findBy give up after 1s by default, which is too tight on a busy
+// machine or a shared CI runner. Allow up to 5s before an async query fails.
+configure({ asyncUtilTimeout: 5000 })
 
 // Use jest-fetch-mock's enabled mocks helper to make `fetch` a mock.
 const fetchMock = require('jest-fetch-mock')

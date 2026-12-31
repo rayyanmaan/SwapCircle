@@ -12,6 +12,30 @@ from typing import Dict, Any
 from main import app
 
 
+# Tests that drive the real app over HTTP (TestClient, or the end-to-end
+# SwapWorld on the in-memory database) are integration tests; the rest call
+# functions directly with mocks and are unit tests. Run one kind with
+# `pytest -m unit` or `pytest -m integration`.
+_INTEGRATION_MARKERS = ("TestClient", "swap_world")
+_module_kind = {}
+
+
+def _is_integration(item):
+    if "client" in getattr(item, "fixturenames", ()):
+        return True
+    path = str(item.fspath)
+    if path not in _module_kind:
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        _module_kind[path] = any(m in source for m in _INTEGRATION_MARKERS)
+    return _module_kind[path]
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        item.add_marker(pytest.mark.integration if _is_integration(item) else pytest.mark.unit)
+
+
 @pytest.fixture(autouse=True)
 def activity_email_mock():
     """Activity emails never go out in tests: dispatch_email is always a mock."""

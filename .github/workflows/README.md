@@ -1,49 +1,15 @@
-# GitHub Actions Workflows
+# GitHub Actions
 
-This directory contains CI/CD workflows for the SwapCircle project.
+| Workflow | Runs on | What it does |
+|---|---|---|
+| `ci.yml` | every push to any branch except `main`; pull requests into `main`; called by `deploy.yml` | Backend unit tests, backend integration tests (with coverage), frontend lint + Jest + production build, backend Docker build |
+| `deploy.yml` | push to `main` (merging a PR), or by hand | Runs `ci.yml`; if it passes, deploys that commit to Render and checks the live site |
 
-## Workflows
+Backend tests are tagged automatically in `Backend/tests/conftest.py`. Tests that drive the app over HTTP are `integration`; the rest are `unit`. To run one kind locally:
 
-### `backend-tests.yml`
-Comprehensive test workflow that:
-- Runs on push and pull requests to main/master/develop branches
-- Tests against multiple Python versions (3.10, 3.11, 3.12)
-- Generates test coverage reports
-- Uploads coverage to Codecov (if configured)
-- Uploads HTML coverage reports as artifacts
+```bash
+cd Backend && pytest -m unit
+cd Backend && pytest -m integration
+```
 
-### `backend-tests-simple.yml`
-Simplified test workflow that:
-- Runs on push and pull requests to main/master/develop branches
-- Tests against Python 3.11 only
-- Runs tests without coverage reporting
-- Faster execution for quick feedback
-
-## Usage
-
-The workflows automatically trigger when:
-- Code is pushed to `main`, `master`, or `develop` branches
-- Pull requests are opened/updated targeting `main`, `master`, or `develop`
-- Only when files in the `Backend/` directory are changed
-
-## Environment Variables
-
-The workflows set the following environment variables for testing:
-- `CORS_ORIGINS`: Set to `http://localhost:3000` for CORS configuration
-- `MONGODB_URI`: Set to a dummy value (tests use mocks, so actual DB connection not needed)
-
-## Coverage Reports
-
-If using the full workflow (`backend-tests.yml`):
-- Coverage XML reports are generated for Codecov integration
-- HTML coverage reports are available as downloadable artifacts
-- Coverage is only uploaded for Python 3.11 to avoid duplicates
-
-## Customization
-
-To customize the workflows:
-1. Edit the workflow files in `.github/workflows/`
-2. Adjust Python versions in the `matrix` section
-3. Modify test commands as needed
-4. Add additional steps for linting, formatting, or other checks
-
+Deployment config for Render is in `render.yaml` at the repo root.
